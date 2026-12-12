@@ -12,15 +12,17 @@ return new class extends Migration
     public function up(): void
     {
         Schema::create('users', function (Blueprint $table) {
-    $table->id();
-    $table->string('name');
-    $table->string('phone', 11)->unique();
-    $table->string('national_code', 10)->unique()->nullable();
-    $table->enum('role', ['customer', 'admin'])->default('customer');
-    $table->string('password');
-    $table->rememberToken();
-    $table->timestamps();
-});
+            $table->id();
+            $table->string('name');
+            $table->string('phone', 11)->unique();
+            $table->string('national_code', 10)->unique()->nullable();
+            $table->enum('role', ['user', 'admin'])->default('user');
+            $table->unsignedTinyInteger('admin_marker')->nullable()->unique();
+            $table->string('password');
+            $table->boolean('is_active')->default(true)->index();
+            $table->rememberToken();
+            $table->timestamps();
+        });
     }
 
     /**
@@ -29,7 +31,5 @@ return new class extends Migration
     public function down(): void
     {
         Schema::dropIfExists('users');
-        Schema::dropIfExists('password_reset_tokens');
-        Schema::dropIfExists('sessions');
     }
 };

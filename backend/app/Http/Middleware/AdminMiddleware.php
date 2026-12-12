@@ -10,9 +10,9 @@ class AdminMiddleware
 {
     public function handle(Request $request, Closure $next): Response
     {
-        if (! $request->user() || ! $request->user()->isAdmin()) {
+        if (! $request->user()?->isAdmin()) {
             return response()->json([
-                'message' => 'شما اجازه دسترسی به بخش مدیریت را ندارید.',
+                'message' => 'Forbidden.',
             ], 403);
         }
 

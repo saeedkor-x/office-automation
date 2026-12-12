@@ -2,31 +2,21 @@
 
 namespace Database\Seeders;
 
-use App\Models\User;
-use App\Models\Service;
 use App\Models\Announcement;
+use App\Models\Service;
+use App\Models\User;
 use Illuminate\Database\Seeder;
 
 class DatabaseSeeder extends Seeder
 {
     public function run(): void
     {
-        // ۱. ساخت اکانت ادمین اصلی دفتر پیشخوان
-        User::create([
-            'name' => 'مدیر دفتر پیشخوان',
-            'phone' => '09120000000',
-            'national_code' => '0011223344',
-            'role' => 'admin',
-            'password' => '12345678', // به خاطر casts در مدل User، خودکار هش می‌شود
-        ]);
-
-        // ۲. ساخت یک مشتری تستی
+        // ادمین باید فقط از طریق دستور php artisan app:create-admin ساخته شود.
+        // ساخت یک مشتری تستی
         User::create([
             'name' => 'مشتری نمونه',
             'phone' => '09350000000',
-            'national_code' => '1122334455',
-            'role' => 'customer',
-            'password' => '12345678',
+            'password' => '12345678', // به خاطر casts در مدل User، خودکار هش می‌شود
         ]);
 
         // ۳. ثبت دو خدمت پرکاربرد پیشخوان

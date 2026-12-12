@@ -2,44 +2,63 @@
 
 namespace App\Models;
 
+use App\Enums\UserRole;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
-use Laravel\Sanctum\HasApiTokens;
 
 class User extends Authenticatable
 {
-    use HasApiTokens, HasFactory, Notifiable;
+    use HasFactory;
+    use Notifiable;
 
     protected $fillable = [
         'name',
         'phone',
-        'national_code',
-        'role',
         'password',
     ];
 
     protected $hidden = [
         'password',
         'remember_token',
+        'admin_marker',
+    ];
+
+    protected $attributes = [
+        'role' => 'user',
+        'is_active' => true,
     ];
 
     protected function casts(): array
     {
         return [
-            'password' => 'hashed', // لاراول به صورت خودکار پسورد را bcrypt می‌کند!
+            'password' => 'hashed',
+            'role' => UserRole::class,
+            'is_active' => 'boolean',
         ];
     }
 
-    // یک کاربر (مشتری) می‌تواند چندین تیکت ثبت کند
-    public function tickets()
+    protected static function booted(): void
+    {
+        static::saving(function (User $user): void {
+            // A unique nullable marker enforces the single-admin rule in the database.
+            $user->admin_marker = $user->role === UserRole::Admin ? 1 : null;
+        });
+    }
+
+    public function tickets(): HasMany
     {
         return $this->hasMany(Ticket::class);
     }
 
-    // متد کمکی برای چک کردن ادمین بودن کاربر
     public function isAdmin(): bool
     {
-        return $this->role === 'admin';
+        return $this->role === UserRole::Admin;
+    }
+
+    public function isActive(): bool
+    {
+        return (bool) $this->is_active;
     }
 }
