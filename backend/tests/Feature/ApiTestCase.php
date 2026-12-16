@@ -2,11 +2,14 @@
 
 namespace Tests\Feature;
 
+use App\Models\Category;
 use App\Models\Service;
 use App\Models\Ticket;
 use App\Models\TicketAttachment;
 use App\Models\User;
+use App\Services\ServiceCatalogManager;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
@@ -85,6 +88,64 @@ abstract class ApiTestCase extends TestCase
             'price' => 0,
             'is_active' => true,
         ]);
+    }
+
+    protected function createCategory(array $attributes = []): Category
+    {
+        return Category::create(array_merge([
+            'title' => 'Test Category',
+            'is_active' => true,
+        ], $attributes));
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    protected function fieldDefinition(string $key, array $overrides = []): array
+    {
+        return array_merge([
+            'key' => $key,
+            'label' => ucfirst(str_replace('_', ' ', $key)),
+            'type' => 'text',
+            'is_required' => true,
+        ], $overrides);
+    }
+
+    /**
+     * Build a real 1x1 PNG without the GD extension (which is not required by
+     * this project's test environment).
+     */
+    protected function fakePng(string $name = 'image.png'): UploadedFile
+    {
+        return UploadedFile::fake()->createWithContent(
+            $name,
+            base64_decode(
+                'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
+            )
+        );
+    }
+
+    /**
+     * Build a catalog service with a real version-1 form using production
+     * business logic. Tests that need a legacy service without a form should
+     * use createService() instead.
+     *
+     * @param  array<int, array<string, mixed>>  $fields
+     */
+    protected function createServiceWithForm(array $attributes = [], array $fields = []): Service
+    {
+        if (! array_key_exists('category_ids', $attributes)) {
+            $attributes['category_ids'] = [$this->createCategory()->id];
+        }
+
+        return app(ServiceCatalogManager::class)->create(
+            array_merge([
+                'title' => 'Test Service',
+                'is_active' => true,
+            ], $attributes),
+            $fields !== [] ? $fields : [$this->fieldDefinition('full_name')],
+            null,
+        );
     }
 
     protected function createTicketWithAttachment(

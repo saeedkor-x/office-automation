@@ -1,71 +1,33 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Http\Resources\ServiceResource;
 use App\Models\Service;
-use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 
-class ServiceController extends Controller
+final class ServiceController extends Controller
 {
-    // نمایش لیست خدمات فعال برای عموم کاربران
-    public function index()
+    public function index(): AnonymousResourceCollection
     {
-        $services = Service::where('is_active', true)->latest()->get();
-        return response()->json($services);
+        $services = Service::query()
+            ->publiclyVisible()
+            ->with(['categories' => fn ($query) => $query->where('categories.is_active', true)])
+            ->latest()
+            ->get();
+
+        return ServiceResource::collection($services);
     }
 
-    // نمایش جزئیات یک خدمت خاص
-    public function show(Service $service)
+    public function show(Service $service): ServiceResource
     {
-        return response()->json($service);
-    }
+        abort_unless($service->isPubliclyAvailable(), 404);
 
-    // افزودن خدمت جدید توسط ادمین
-    public function store(Request $request)
-    {
-        $validated = $request->validate([
-            'title' => ['required', 'string', 'max:255'],
-            'description' => ['nullable', 'string'],
-            'required_docs' => ['nullable', 'array'],
-            'price' => ['required', 'integer', 'min:0'],
-            'is_active' => ['boolean'],
-        ]);
+        $service->load(['categories' => fn ($query) => $query->where('categories.is_active', true)]);
 
-        $service = Service::create($validated);
-
-        return response()->json([
-            'message' => 'خدمت جدید با موفقیت ایجاد شد.',
-            'service' => $service,
-        ], 201);
-    }
-
-    // ویرایش خدمت توسط ادمین
-    public function update(Request $request, Service $service)
-    {
-        $validated = $request->validate([
-            'title' => ['sometimes', 'required', 'string', 'max:255'],
-            'description' => ['nullable', 'string'],
-            'required_docs' => ['nullable', 'array'],
-            'price' => ['sometimes', 'required', 'integer', 'min:0'],
-            'is_active' => ['boolean'],
-        ]);
-
-        $service->update($validated);
-
-        return response()->json([
-            'message' => 'اطلاعات خدمت بروزرسانی شد.',
-            'service' => $service,
-        ]);
-    }
-
-    // حذف خدمت توسط ادمین
-    public function destroy(Service $service)
-    {
-        $service->delete();
-
-        return response()->json([
-            'message' => 'خدمت با موفقیت حذف شد.',
-        ]);
+        return new ServiceResource($service);
     }
 }

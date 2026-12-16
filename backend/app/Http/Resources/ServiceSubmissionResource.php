@@ -1,0 +1,54 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Http\Resources;
+
+use App\Enums\ServiceFieldType;
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\JsonResource;
+
+final class ServiceSubmissionResource extends JsonResource
+{
+    public function toArray(Request $request): array
+    {
+        $answersByField = $this->answers->keyBy('field_id');
+        $filesByField = $this->files->groupBy('field_id');
+
+        return [
+            'id' => $this->id,
+            'service' => [
+                'id' => $this->service->id,
+                'title' => $this->service->title,
+            ],
+            'user' => $this->whenLoaded('user', fn (): array => [
+                'id' => $this->user->id,
+                'name' => $this->user->name,
+                'phone' => $this->user->phone,
+            ]),
+            'form_version' => [
+                'id' => $this->formVersion->id,
+                'version_number' => (int) $this->formVersion->version_number,
+            ],
+            'submitted_at' => $this->created_at?->toIso8601String(),
+            'fields' => $this->formVersion->fields->map(function ($field) use ($answersByField, $filesByField): array {
+                $fieldFiles = $field->type === ServiceFieldType::File
+                    ? ($filesByField->get($field->id) ?? collect())
+                    : collect();
+
+                return [
+                    'key' => $field->key,
+                    'label' => $field->label,
+                    'type' => $field->type->value,
+                    'is_required' => (bool) $field->is_required,
+                    'options' => $field->options ?? [],
+                    'value' => $answersByField->get($field->id)?->value,
+                    'files' => $fieldFiles
+                        ->map(fn ($file): ServiceSubmissionFileResource => new ServiceSubmissionFileResource($file))
+                        ->values()
+                        ->all(),
+                ];
+            })->all(),
+        ];
+    }
+}

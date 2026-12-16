@@ -52,6 +52,11 @@ class User extends Authenticatable
         return $this->hasMany(Ticket::class);
     }
 
+    public function serviceSubmissions(): HasMany
+    {
+        return $this->hasMany(ServiceSubmission::class);
+    }
+
     public function isAdmin(): bool
     {
         return $this->role === UserRole::Admin;
