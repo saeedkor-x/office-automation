@@ -214,7 +214,13 @@ return new class extends Migration
             );
         }
 
-        if ($column['default'] !== null) {
+        $default = $column['default'];
+        // MariaDB/MySQL schema introspection reports an explicit NULL default
+        // as the string "NULL" on some Laravel/driver combinations.
+        $defaultIsNull = $default === null
+            || (is_string($default) && strtoupper(trim($default)) === 'NULL');
+
+        if (! $defaultIsNull) {
             throw new RuntimeException(
                 'The users.admin_marker column must default to NULL. A non-NULL default would break normal-user inserts and the single-admin invariant.'
             );

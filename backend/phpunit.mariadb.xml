@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
+         bootstrap="tests/MariaDb/bootstrap.php"
+         colors="true"
+>
+    <testsuites>
+        <testsuite name="MariaDbServices">
+            <directory>tests/MariaDb</directory>
+            <exclude>tests/MariaDb/bootstrap.php</exclude>
+            <exclude>tests/MariaDb/migrate.php</exclude>
+            <exclude>tests/MariaDb/worker.php</exclude>
+            <exclude>tests/MariaDb/MariaDbTestCase.php</exclude>
+        </testsuite>
+    </testsuites>
+    <source>
+        <include>
+            <directory>app</directory>
+        </include>
+    </source>
+</phpunit>

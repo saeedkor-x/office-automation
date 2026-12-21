@@ -39,6 +39,14 @@ return new class extends Migration
     public function down(): void
     {
         Schema::table('services', function (Blueprint $table): void {
+            if (Schema::hasIndex('services', ['deleted_at'])) {
+                $table->dropIndex(['deleted_at']);
+            }
+
+            if (Schema::hasIndex('services', ['is_active'])) {
+                $table->dropIndex(['is_active']);
+            }
+
             if (Schema::hasColumn('services', 'deleted_at')) {
                 $table->dropSoftDeletes();
             }
