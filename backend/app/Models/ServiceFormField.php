@@ -7,6 +7,7 @@ namespace App\Models;
 use App\Enums\ServiceFieldType;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use LogicException;
 
 class ServiceFormField extends Model
 {
@@ -32,6 +33,43 @@ class ServiceFormField extends Model
             'validation' => 'array',
             'sort_order' => 'integer',
         ];
+    }
+
+    protected static function booted(): void
+    {
+        static::creating(function (ServiceFormField $field): void {
+            $version = ServiceFormVersion::query()->find($field->form_version_id);
+
+            if (! $version instanceof ServiceFormVersion || ! $version->isMutable()) {
+                throw new LogicException('Fields cannot be added to a historical form version.');
+            }
+        });
+
+        static::updating(function (ServiceFormField $field): void {
+            $field->assertVersionIsMutable();
+
+            if ($field->isDirty('form_version_id')) {
+                $target = ServiceFormVersion::query()->find($field->form_version_id);
+
+                if (! $target instanceof ServiceFormVersion || ! $target->isMutable()) {
+                    throw new LogicException('Fields cannot be moved into a historical form version.');
+                }
+            }
+        });
+
+        static::deleting(function (ServiceFormField $field): void {
+            $field->assertVersionIsMutable();
+        });
+    }
+
+    private function assertVersionIsMutable(): void
+    {
+        $versionId = $this->getOriginal('form_version_id', $this->form_version_id);
+        $version = ServiceFormVersion::query()->find($versionId);
+
+        if (! $version instanceof ServiceFormVersion || ! $version->isMutable()) {
+            throw new LogicException('Fields of a historical form version cannot be modified.');
+        }
     }
 
     public function formVersion(): BelongsTo

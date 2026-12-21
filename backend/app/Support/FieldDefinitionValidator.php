@@ -37,6 +37,12 @@ final class FieldDefinitionValidator
 
     public const MAX_FILE_SIZE_MB = 20;
 
+    public const MAX_TEXT_LENGTH = 20000;
+
+    public const MAX_FILES_PER_FIELD = 20;
+
+    public const MAX_FILES_PER_SUBMISSION = 50;
+
     /**
      * @return array<string, array<int, mixed>>
      */
@@ -190,7 +196,26 @@ final class FieldDefinitionValidator
 
     public function fileMaxFiles(ServiceFormField $field): int
     {
-        return max(1, (int) ($field->validation['max_files'] ?? 1));
+        return min(
+            max(1, (int) ($field->validation['max_files'] ?? 1)),
+            $this->maxFilesPerField()
+        );
+    }
+
+    public function maxFilesPerField(): int
+    {
+        return max(
+            1,
+            (int) config('service_submissions.limits.max_files_per_field', self::MAX_FILES_PER_FIELD)
+        );
+    }
+
+    public function maxFilesPerSubmission(): int
+    {
+        return max(
+            1,
+            (int) config('service_submissions.limits.max_files_per_submission', self::MAX_FILES_PER_SUBMISSION)
+        );
     }
 
     public function checkboxMinSelections(ServiceFormField $field): int
@@ -297,6 +322,11 @@ final class FieldDefinitionValidator
             $validator->errors()->add($attribute.'.max_files', 'The maximum file count must be an integer.');
         } elseif ((int) $maxFiles < 1) {
             $validator->errors()->add($attribute.'.max_files', 'The maximum file count must be at least 1.');
+        } elseif ((int) $maxFiles > $this->maxFilesPerField()) {
+            $validator->errors()->add(
+                $attribute.'.max_files',
+                'The maximum file count may not exceed '.$this->maxFilesPerField().'.'
+            );
         }
 
         if ($this->isIntegerValue($minFiles) && $this->isIntegerValue($maxFiles)
@@ -466,6 +496,16 @@ final class FieldDefinitionValidator
 
             if (! $this->isIntegerValue($validation[$key]) || (int) $validation[$key] < 0) {
                 $validator->errors()->add("{$attribute}.{$key}", 'The '.$key.' value must be a non-negative integer.');
+
+                continue;
+            }
+
+            if ((int) $validation[$key] > self::MAX_TEXT_LENGTH) {
+                $label = $key === 'min_length' ? 'minimum' : 'maximum';
+                $validator->errors()->add(
+                    "{$attribute}.{$key}",
+                    'The '.$label.' length may not exceed '.self::MAX_TEXT_LENGTH.' characters.'
+                );
             }
         }
 
@@ -473,10 +513,6 @@ final class FieldDefinitionValidator
             && $this->isIntegerValue($validation['max_length'] ?? null)
             && (int) $validation['min_length'] > (int) $validation['max_length']) {
             $validator->errors()->add($attribute.'.min_length', 'The minimum length cannot be greater than the maximum.');
-        }
-
-        if ($this->isIntegerValue($validation['max_length'] ?? null) && (int) $validation['max_length'] > 20000) {
-            $validator->errors()->add($attribute.'.max_length', 'The maximum length may not exceed 20000 characters.');
         }
     }
 

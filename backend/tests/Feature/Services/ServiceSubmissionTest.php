@@ -6,9 +6,16 @@ namespace Tests\Feature\Services;
 
 use App\Models\Service;
 use App\Models\ServiceSubmission;
+use App\Models\ServiceSubmissionAnswer;
 use App\Models\ServiceSubmissionFile;
+use App\Models\User;
+use App\Services\ServiceSubmissionService;
+use Carbon\CarbonImmutable;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
+use RuntimeException;
 use Tests\Feature\ApiTestCase;
 
 class ServiceSubmissionTest extends ApiTestCase
@@ -716,6 +723,957 @@ class ServiceSubmissionTest extends ApiTestCase
             ->assertNotFound();
     }
 
+    public function test_failed_submission_rolls_back_database_writes_and_removes_stored_files(): void
+    {
+        Storage::fake('local');
+        $user = $this->createUser();
+        $service = $this->createServiceWithForm([], [
+            $this->fieldDefinition('documents', [
+                'type' => 'file',
+                'validation' => [
+                    'allowed_mimes' => ['png'],
+                    'min_files' => 1,
+                    'max_files' => 1,
+                    'max_size_mb' => 1,
+                ],
+            ]),
+        ]);
+        $version = $service->currentFormVersion()->firstOrFail();
+
+        ServiceSubmissionFile::creating(static function (): void {
+            throw new RuntimeException('Simulated submission failure.');
+        });
+
+        $this->withoutExceptionHandling();
+
+        try {
+            $this->actingAs($user)
+                ->post('/api/services/'.$service->id.'/submissions', [
+                    'form_version_id' => $version->id,
+                    'files' => [
+                        'documents' => [$this->fakePng('id.png')],
+                    ],
+                ]);
+
+            $this->fail('Expected the simulated submission failure.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame('Simulated submission failure.', $exception->getMessage());
+        }
+
+        $this->assertDatabaseCount('service_submissions', 0);
+        $this->assertDatabaseCount('service_submission_answers', 0);
+        $this->assertDatabaseCount('service_submission_files', 0);
+        $this->assertSame([], Storage::disk('local')->allFiles());
+    }
+
+    public function test_submission_file_remains_downloadable_after_service_is_archived(): void
+    {
+        Storage::fake('local');
+        $owner = $this->createUser();
+        $admin = $this->createAdmin();
+        $service = $this->createServiceWithForm([], [
+            $this->fieldDefinition('documents', [
+                'type' => 'file',
+                'validation' => [
+                    'allowed_mimes' => ['png'],
+                    'min_files' => 1,
+                    'max_files' => 1,
+                    'max_size_mb' => 1,
+                ],
+            ]),
+        ]);
+        $version = $service->currentFormVersion()->firstOrFail();
+
+        $created = $this->actingAs($owner)
+            ->post('/api/services/'.$service->id.'/submissions', [
+                'form_version_id' => $version->id,
+                'files' => [
+                    'documents' => [$this->fakePng('id.png')],
+                ],
+            ])
+            ->assertCreated();
+
+        $submissionId = $created->json('id');
+        $fileId = $created->json('fields.0.files.0.id');
+        $storedFile = ServiceSubmissionFile::query()->findOrFail($fileId);
+
+        $this->actingAs($admin)
+            ->deleteJson('/api/admin/services/'.$service->id)
+            ->assertOk();
+
+        $this->assertDatabaseHas('service_submissions', ['id' => $submissionId]);
+        $this->assertDatabaseHas('service_submission_files', ['id' => $fileId]);
+        Storage::disk('local')->assertExists($storedFile->path);
+
+        $this->actingAs($owner)
+            ->get('/api/me/service-submissions/'.$submissionId.'/files/'.$fileId)
+            ->assertOk()
+            ->assertDownload('id.png');
+
+        $this->actingAs($admin)
+            ->get('/api/admin/service-submissions/'.$submissionId.'/files/'.$fileId)
+            ->assertOk()
+            ->assertDownload('id.png');
+    }
+
+    public function test_download_returns_not_found_when_physical_file_is_missing(): void
+    {
+        Storage::fake('local');
+        $owner = $this->createUser();
+        $admin = $this->createAdmin();
+        $service = $this->createServiceWithForm([], [
+            $this->fieldDefinition('documents', [
+                'type' => 'file',
+                'validation' => [
+                    'allowed_mimes' => ['png'],
+                    'min_files' => 1,
+                    'max_files' => 1,
+                    'max_size_mb' => 1,
+                ],
+            ]),
+        ]);
+        $version = $service->currentFormVersion()->firstOrFail();
+
+        $created = $this->actingAs($owner)
+            ->post('/api/services/'.$service->id.'/submissions', [
+                'form_version_id' => $version->id,
+                'files' => [
+                    'documents' => [$this->fakePng('id.png')],
+                ],
+            ])
+            ->assertCreated();
+
+        $submissionId = $created->json('id');
+        $fileId = $created->json('fields.0.files.0.id');
+        $storedFile = ServiceSubmissionFile::query()->findOrFail($fileId);
+
+        Storage::disk('local')->delete($storedFile->path);
+
+        $this->actingAs($owner)
+            ->get('/api/me/service-submissions/'.$submissionId.'/files/'.$fileId)
+            ->assertNotFound();
+
+        $this->actingAs($admin)
+            ->get('/api/admin/service-submissions/'.$submissionId.'/files/'.$fileId)
+            ->assertNotFound();
+
+        $this->assertDatabaseHas('service_submission_files', ['id' => $fileId]);
+    }
+
+    public function test_guests_and_non_admin_users_cannot_access_admin_submission_endpoints(): void
+    {
+        Storage::fake('local');
+        $owner = $this->createUser();
+        $service = $this->createServiceWithForm([], [
+            $this->fieldDefinition('documents', [
+                'type' => 'file',
+                'validation' => [
+                    'allowed_mimes' => ['png'],
+                    'min_files' => 1,
+                    'max_files' => 1,
+                    'max_size_mb' => 1,
+                ],
+            ]),
+        ]);
+        $version = $service->currentFormVersion()->firstOrFail();
+
+        $submission = app(ServiceSubmissionService::class)->submit(
+            $owner,
+            $service,
+            $version,
+            [],
+            ['documents' => [$this->fakePng('id.png')]],
+        );
+        $submissionId = $submission->id;
+        $fileId = $submission->files->firstOrFail()->id;
+
+        $this->getJson('/api/admin/service-submissions')->assertUnauthorized();
+        $this->getJson('/api/admin/service-submissions/'.$submissionId)->assertUnauthorized();
+        $this->getJson('/api/admin/service-submissions/'.$submissionId.'/files/'.$fileId)->assertUnauthorized();
+        $this->getJson('/api/me/service-submissions/'.$submissionId.'/files/'.$fileId)->assertUnauthorized();
+
+        $this->actingAs($owner)
+            ->getJson('/api/admin/service-submissions')
+            ->assertForbidden();
+        $this->actingAs($owner)
+            ->getJson('/api/admin/service-submissions/'.$submissionId)
+            ->assertForbidden();
+        $this->actingAs($owner)
+            ->get('/api/admin/service-submissions/'.$submissionId.'/files/'.$fileId)
+            ->assertForbidden();
+
+        $this->assertDatabaseHas('service_submissions', ['id' => $submissionId]);
+        $this->assertDatabaseHas('service_submission_files', ['id' => $fileId]);
+    }
+
+    public function test_numeric_answers_are_normalized_for_new_submissions_and_historical_values_are_preserved(): void
+    {
+        Storage::fake('local');
+        $user = $this->createUser();
+        $service = $this->createServiceWithForm([], [
+            $this->fieldDefinition('age', [
+                'type' => 'number',
+                'is_required' => false,
+                'validation' => ['min' => 18, 'max' => 99],
+            ]),
+        ]);
+        $version = $service->currentFormVersion()->firstOrFail();
+        $field = $version->fields->firstOrFail();
+
+        $created = $this->actingAs($user)
+            ->postJson('/api/services/'.$service->id.'/submissions', [
+                'form_version_id' => $version->id,
+                'answers' => ['age' => '21'],
+            ])
+            ->assertCreated()
+            ->assertJsonPath('fields.0.value', 21);
+
+        $this->assertDatabaseHas('service_submission_answers', [
+            'submission_id' => $created->json('id'),
+            'field_id' => $field->id,
+            'value' => '21',
+        ]);
+
+        $this->actingAs($user)
+            ->postJson('/api/services/'.$service->id.'/submissions', [
+                'form_version_id' => $version->id,
+                'answers' => ['age' => '21.5'],
+            ])
+            ->assertCreated()
+            ->assertJsonPath('fields.0.value', 21.5);
+
+        $historical = ServiceSubmission::create([
+            'service_id' => $service->id,
+            'user_id' => $user->id,
+            'form_version_id' => $version->id,
+        ]);
+        ServiceSubmissionAnswer::create([
+            'submission_id' => $historical->id,
+            'field_id' => $field->id,
+            'value' => '21',
+        ]);
+
+        $this->actingAs($user)
+            ->getJson('/api/me/service-submissions/'.$historical->id)
+            ->assertOk()
+            ->assertJsonPath('fields.0.value', '21');
+    }
+
+    public function test_text_answers_use_a_default_maximum_length_and_respect_configuration(): void
+    {
+        Storage::fake('local');
+        $user = $this->createUser();
+        $service = $this->createServiceWithForm([], [
+            $this->fieldDefinition('notes', [
+                'type' => 'text',
+                'is_required' => false,
+            ]),
+            $this->fieldDefinition('short', [
+                'type' => 'text',
+                'is_required' => false,
+                'validation' => ['max_length' => 5],
+            ]),
+        ]);
+        $version = $service->currentFormVersion()->firstOrFail();
+        $this->actingAs($user);
+
+        $this->postJson('/api/services/'.$service->id.'/submissions', [
+            'form_version_id' => $version->id,
+            'answers' => ['notes' => str_repeat('a', 20001)],
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['answers.notes']);
+
+        $this->postJson('/api/services/'.$service->id.'/submissions', [
+            'form_version_id' => $version->id,
+            'answers' => [
+                'notes' => str_repeat('a', 20000),
+                'short' => 'abcdef',
+            ],
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['answers.short']);
+
+        $this->postJson('/api/services/'.$service->id.'/submissions', [
+            'form_version_id' => $version->id,
+            'answers' => [
+                'notes' => str_repeat('a', 20000),
+                'short' => 'abcde',
+            ],
+        ])->assertCreated();
+
+        $this->assertDatabaseCount('service_submissions', 1);
+    }
+
+    public function test_submission_is_rejected_when_the_last_active_category_is_deactivated(): void
+    {
+        Storage::fake('local');
+        $admin = $this->createAdmin();
+        $user = $this->createUser();
+        $first = $this->createCategory(['title' => 'First']);
+        $second = $this->createCategory(['title' => 'Second']);
+        $service = $this->createServiceWithForm([
+            'category_ids' => [$first->id, $second->id],
+        ], [
+            $this->fieldDefinition('full_name'),
+        ]);
+        $version = $service->currentFormVersion()->firstOrFail();
+
+        $this->actingAs($admin)
+            ->patchJson('/api/admin/categories/'.$first->id.'/status', [
+                'is_active' => false,
+            ])
+            ->assertOk();
+
+        $this->actingAs($user)
+            ->postJson('/api/services/'.$service->id.'/submissions', [
+                'form_version_id' => $version->id,
+                'answers' => ['full_name' => 'Jane Doe'],
+            ])
+            ->assertCreated();
+
+        $this->actingAs($admin)
+            ->patchJson('/api/admin/categories/'.$second->id.'/status', [
+                'is_active' => false,
+            ])
+            ->assertOk();
+
+        $this->actingAs($user)
+            ->postJson('/api/services/'.$service->id.'/submissions', [
+                'form_version_id' => $version->id,
+                'answers' => ['full_name' => 'Jane Doe'],
+            ])
+            ->assertNotFound();
+
+        $this->assertDatabaseCount('service_submissions', 1);
+    }
+
+    public function test_text_field_with_a_minimum_at_the_submission_cap_is_submittable(): void
+    {
+        Storage::fake('local');
+        $user = $this->createUser();
+        $service = $this->createServiceWithForm([], [
+            $this->fieldDefinition('essay', [
+                'type' => 'textarea',
+                'validation' => ['min_length' => 20000],
+            ]),
+        ]);
+        $version = $service->currentFormVersion()->firstOrFail();
+        $this->actingAs($user);
+
+        $this->postJson('/api/services/'.$service->id.'/submissions', [
+            'form_version_id' => $version->id,
+            'answers' => ['essay' => str_repeat('a', 19999)],
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['answers.essay']);
+
+        $this->postJson('/api/services/'.$service->id.'/submissions', [
+            'form_version_id' => $version->id,
+            'answers' => ['essay' => str_repeat('a', 20000)],
+        ])->assertCreated();
+
+        $this->assertDatabaseCount('service_submissions', 1);
+    }
+
+    public function test_submission_endpoint_applies_a_configurable_per_user_rate_limit(): void
+    {
+        Storage::fake('local');
+        config([
+            'service_submissions.rate_limit.max_attempts' => 2,
+            'service_submissions.rate_limit.decay_minutes' => 1,
+        ]);
+
+        $firstUser = $this->createUser();
+        $secondUser = $this->createUser();
+        $service = $this->submissionService();
+
+        $this->actingAs($firstUser)
+            ->post('/api/services/'.$service->id.'/submissions', $this->validPayload($service))
+            ->assertCreated();
+
+        $this->actingAs($firstUser)
+            ->post('/api/services/'.$service->id.'/submissions', $this->validPayload($service))
+            ->assertCreated();
+
+        $this->actingAs($firstUser)
+            ->post('/api/services/'.$service->id.'/submissions', $this->validPayload($service))
+            ->assertStatus(429)
+            ->assertJsonPath('message', 'Too many submission attempts. Please try again later.');
+
+        $this->assertDatabaseCount('service_submissions', 2);
+
+        // Only the submission endpoint is throttled, not the rest of the
+        // authenticated submission read routes.
+        $this->actingAs($firstUser)
+            ->getJson('/api/me/service-submissions')
+            ->assertOk()
+            ->assertJsonCount(2, 'data');
+
+        // Another user has an independent bucket.
+        $this->actingAs($secondUser)
+            ->post('/api/services/'.$service->id.'/submissions', $this->validPayload($service))
+            ->assertCreated();
+
+        $this->assertDatabaseCount('service_submissions', 3);
+    }
+
+    public function test_total_files_per_submission_are_capped_while_multiple_files_remain_supported(): void
+    {
+        Storage::fake('local');
+        config([
+            'service_submissions.limits.max_files_per_field' => 2,
+            'service_submissions.limits.max_files_per_submission' => 3,
+        ]);
+
+        $user = $this->createUser();
+        $service = $this->createServiceWithForm([], [
+            $this->fieldDefinition('first_documents', [
+                'type' => 'file',
+                'validation' => [
+                    'allowed_mimes' => ['png'],
+                    'min_files' => 1,
+                    'max_files' => 2,
+                    'max_size_mb' => 1,
+                ],
+            ]),
+            $this->fieldDefinition('second_documents', [
+                'type' => 'file',
+                'validation' => [
+                    'allowed_mimes' => ['png'],
+                    'min_files' => 1,
+                    'max_files' => 2,
+                    'max_size_mb' => 1,
+                ],
+            ]),
+        ]);
+        $version = $service->currentFormVersion()->firstOrFail();
+        $this->actingAs($user);
+
+        $this->post('/api/services/'.$service->id.'/submissions', [
+            'form_version_id' => $version->id,
+            'files' => [
+                'first_documents' => [
+                    $this->fakePng('first-1.png'),
+                    $this->fakePng('first-2.png'),
+                ],
+                'second_documents' => [
+                    $this->fakePng('second-1.png'),
+                    $this->fakePng('second-2.png'),
+                ],
+            ],
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['files']);
+
+        $this->assertDatabaseCount('service_submissions', 0);
+        $this->assertDatabaseCount('service_submission_files', 0);
+
+        $this->post('/api/services/'.$service->id.'/submissions', [
+            'form_version_id' => $version->id,
+            'files' => [
+                'first_documents' => [
+                    $this->fakePng('first-1.png'),
+                    $this->fakePng('first-2.png'),
+                ],
+                'second_documents' => [
+                    $this->fakePng('second-1.png'),
+                ],
+            ],
+        ])->assertCreated()
+            ->assertJsonCount(2, 'fields.0.files')
+            ->assertJsonCount(1, 'fields.1.files');
+
+        $this->assertDatabaseCount('service_submissions', 1);
+        $this->assertDatabaseCount('service_submission_files', 3);
+    }
+
+    public function test_submission_service_revalidates_answers_against_current_fields_after_an_in_place_edit(): void
+    {
+        $admin = $this->createAdmin();
+        $user = $this->createUser();
+        $service = $this->createServiceWithForm([], [
+            $this->fieldDefinition('full_name'),
+            $this->fieldDefinition('choice', [
+                'type' => 'select',
+                'options' => [
+                    ['value' => 'a', 'label' => 'A'],
+                    ['value' => 'b', 'label' => 'B'],
+                ],
+            ]),
+            $this->fieldDefinition('legacy_note', ['is_required' => false]),
+        ]);
+        $version = $service->currentFormVersion()->firstOrFail();
+        $fields = $version->fields()->get()->keyBy('key');
+
+        // These answers passed validation against the pre-edit definition.
+        $oldAnswers = [
+            'full_name' => 'Jane Doe',
+            'choice' => 'a',
+            'legacy_note' => 'Old note',
+        ];
+
+        $this->actingAs($admin)
+            ->patchJson('/api/admin/services/'.$service->id.'/fields/'.$fields['choice']->id, [
+                'options' => [
+                    ['value' => 'c', 'label' => 'C'],
+                    ['value' => 'd', 'label' => 'D'],
+                ],
+            ])
+            ->assertOk();
+
+        $this->actingAs($admin)
+            ->deleteJson('/api/admin/services/'.$service->id.'/fields/'.$fields['legacy_note']->id)
+            ->assertOk();
+
+        $this->actingAs($admin)
+            ->postJson('/api/admin/services/'.$service->id.'/fields', [
+                'key' => 'student_number',
+                'label' => 'Student number',
+                'type' => 'text',
+                'is_required' => true,
+            ])
+            ->assertCreated();
+
+        $this->assertDatabaseCount('service_form_versions', 1);
+        $this->assertSame($version->id, $service->fresh()->currentFormVersion->id);
+
+        try {
+            app(ServiceSubmissionService::class)->submit(
+                $user,
+                $service->fresh(),
+                $version,
+                $oldAnswers,
+                []
+            );
+
+            $this->fail('Expected revalidation against the current form fields to reject stale answers.');
+        } catch (ValidationException $exception) {
+            $errors = $exception->errors();
+
+            $this->assertArrayHasKey('answers.student_number', $errors);
+            $this->assertArrayHasKey('answers.choice', $errors);
+            $this->assertArrayHasKey('answers.legacy_note', $errors);
+        }
+
+        $this->assertDatabaseCount('service_submissions', 0);
+        $this->assertDatabaseCount('service_submission_answers', 0);
+    }
+
+    public function test_submission_service_rejects_stale_files_after_an_in_place_edit(): void
+    {
+        Storage::fake('local');
+        $admin = $this->createAdmin();
+        $user = $this->createUser();
+        $service = $this->createServiceWithForm([], [
+            $this->fieldDefinition('documents', [
+                'type' => 'file',
+                'validation' => [
+                    'allowed_mimes' => ['png'],
+                    'min_files' => 1,
+                    'max_files' => 1,
+                    'max_size_mb' => 1,
+                ],
+            ]),
+        ]);
+        $version = $service->currentFormVersion()->firstOrFail();
+        $oldField = $version->fields()->firstOrFail();
+        $oldFiles = ['documents' => [$this->fakePng('old-id.png')]];
+
+        $this->actingAs($admin)
+            ->patchJson('/api/admin/services/'.$service->id.'/fields/'.$oldField->id, [
+                'type' => 'text',
+            ])
+            ->assertOk();
+
+        $this->actingAs($admin)
+            ->postJson('/api/admin/services/'.$service->id.'/fields', [
+                'key' => 'passport',
+                'label' => 'Passport',
+                'type' => 'file',
+                'is_required' => true,
+                'validation' => [
+                    'allowed_mimes' => ['png'],
+                    'min_files' => 1,
+                    'max_files' => 1,
+                    'max_size_mb' => 1,
+                ],
+            ])
+            ->assertCreated();
+
+        $this->assertDatabaseCount('service_form_versions', 1);
+        $this->assertSame($version->id, $service->fresh()->currentFormVersion->id);
+
+        try {
+            app(ServiceSubmissionService::class)->submit(
+                $user,
+                $service->fresh(),
+                $version,
+                [],
+                $oldFiles
+            );
+
+            $this->fail('Expected revalidation against the current form fields to reject stale files.');
+        } catch (ValidationException $exception) {
+            $errors = $exception->errors();
+
+            $this->assertArrayHasKey('files.documents', $errors);
+            $this->assertArrayHasKey('files.passport', $errors);
+        }
+
+        $this->assertDatabaseCount('service_submissions', 0);
+        $this->assertDatabaseCount('service_submission_answers', 0);
+        $this->assertDatabaseCount('service_submission_files', 0);
+        $this->assertSame([], Storage::disk('local')->allFiles());
+    }
+
+    public function test_user_with_zero_current_week_submissions_can_submit(): void
+    {
+        Storage::fake('local');
+        config(['service_submissions.weekly_limit' => 30]);
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-16 12:00:00', 'UTC'));
+
+        try {
+            $user = $this->createUser();
+            $service = $this->submissionService();
+
+            $this->actingAs($user)
+                ->post('/api/services/'.$service->id.'/submissions', $this->validPayload($service))
+                ->assertCreated();
+
+            $this->assertSame(1, ServiceSubmission::query()->where('user_id', $user->id)->count());
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
+    }
+
+    public function test_user_with_29_current_week_submissions_can_create_the_30th(): void
+    {
+        Storage::fake('local');
+        config(['service_submissions.weekly_limit' => 30]);
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-16 12:00:00', 'UTC'));
+
+        try {
+            $user = $this->createUser();
+            $service = $this->submissionService();
+            $this->seedSubmissions($user, $service, 29);
+
+            $this->actingAs($user)
+                ->post('/api/services/'.$service->id.'/submissions', $this->validPayload($service))
+                ->assertCreated();
+
+            $this->assertSame(30, ServiceSubmission::query()->where('user_id', $user->id)->count());
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
+    }
+
+    public function test_user_with_30_current_week_submissions_is_rejected_with_a_clean_429(): void
+    {
+        Storage::fake('local');
+        config(['service_submissions.weekly_limit' => 30]);
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-16 12:00:00', 'UTC'));
+
+        try {
+            $user = $this->createUser();
+            $service = $this->submissionService();
+            $this->seedSubmissions($user, $service, 30);
+
+            $this->actingAs($user)
+                ->postJson('/api/services/'.$service->id.'/submissions', $this->validPayload($service))
+                ->assertStatus(429)
+                ->assertExactJson([
+                    'message' => 'You have reached the weekly limit of 30 service submissions. Please try again next week.',
+                ]);
+
+            $this->assertSame(30, ServiceSubmission::query()->where('user_id', $user->id)->count());
+            $this->assertSame([], Storage::disk('local')->allFiles());
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
+    }
+
+    public function test_weekly_limit_is_global_across_all_services(): void
+    {
+        Storage::fake('local');
+        config(['service_submissions.weekly_limit' => 30]);
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-16 12:00:00', 'UTC'));
+
+        try {
+            $user = $this->createUser();
+            $firstService = $this->submissionService();
+            $secondService = $this->submissionService();
+            $this->seedSubmissions($user, $firstService, 30);
+
+            $this->actingAs($user)
+                ->postJson('/api/services/'.$secondService->id.'/submissions', $this->validPayload($secondService))
+                ->assertStatus(429)
+                ->assertJsonPath(
+                    'message',
+                    'You have reached the weekly limit of 30 service submissions. Please try again next week.'
+                );
+
+            $this->assertSame(30, ServiceSubmission::query()->where('user_id', $user->id)->count());
+            $this->assertSame(
+                0,
+                ServiceSubmission::query()->where('user_id', $user->id)->where('service_id', $secondService->id)->count()
+            );
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
+    }
+
+    public function test_another_user_can_submit_while_first_user_is_at_the_weekly_limit(): void
+    {
+        Storage::fake('local');
+        config(['service_submissions.weekly_limit' => 30]);
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-16 12:00:00', 'UTC'));
+
+        try {
+            $limitedUser = $this->createUser();
+            $otherUser = $this->createUser();
+            $service = $this->submissionService();
+            $this->seedSubmissions($limitedUser, $service, 30);
+
+            $this->actingAs($limitedUser)
+                ->postJson('/api/services/'.$service->id.'/submissions', $this->validPayload($service))
+                ->assertStatus(429);
+
+            $this->actingAs($otherUser)
+                ->post('/api/services/'.$service->id.'/submissions', $this->validPayload($service))
+                ->assertCreated();
+
+            $this->assertSame(30, ServiceSubmission::query()->where('user_id', $limitedUser->id)->count());
+            $this->assertSame(1, ServiceSubmission::query()->where('user_id', $otherUser->id)->count());
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
+    }
+
+    public function test_validation_failures_do_not_consume_weekly_quota(): void
+    {
+        Storage::fake('local');
+        config(['service_submissions.weekly_limit' => 1]);
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-16 12:00:00', 'UTC'));
+
+        try {
+            $user = $this->createUser();
+            $service = $this->submissionService();
+            $invalid = $this->validPayload($service);
+            unset($invalid['answers']['full_name'], $invalid['files']['national_id_image']);
+
+            $this->actingAs($user)
+                ->postJson('/api/services/'.$service->id.'/submissions', $invalid)
+                ->assertUnprocessable()
+                ->assertJsonValidationErrors(['answers.full_name', 'files.national_id_image']);
+
+            $this->assertSame(0, ServiceSubmission::query()->where('user_id', $user->id)->count());
+
+            $this->actingAs($user)
+                ->post('/api/services/'.$service->id.'/submissions', $this->validPayload($service))
+                ->assertCreated();
+
+            $this->actingAs($user)
+                ->postJson('/api/services/'.$service->id.'/submissions', $this->validPayload($service))
+                ->assertStatus(429)
+                ->assertJsonPath(
+                    'message',
+                    'You have reached the weekly limit of 1 service submission. Please try again next week.'
+                );
+
+            $this->assertSame(1, ServiceSubmission::query()->where('user_id', $user->id)->count());
+            $this->assertCount(1, Storage::disk('local')->allFiles());
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
+    }
+
+    public function test_failed_submission_transactions_do_not_consume_weekly_quota_or_leave_files(): void
+    {
+        Storage::fake('local');
+        config(['service_submissions.weekly_limit' => 1]);
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-16 12:00:00', 'UTC'));
+
+        $shouldFail = true;
+        ServiceSubmissionFile::creating(function () use (&$shouldFail): void {
+            if ($shouldFail) {
+                $shouldFail = false;
+
+                throw new RuntimeException('Simulated submission failure.');
+            }
+        });
+
+        try {
+            $user = $this->createUser();
+            $service = $this->submissionService();
+            $this->withoutExceptionHandling();
+
+            try {
+                $this->actingAs($user)
+                    ->post('/api/services/'.$service->id.'/submissions', $this->validPayload($service));
+
+                $this->fail('Expected the simulated submission failure.');
+            } catch (RuntimeException $exception) {
+                $this->assertSame('Simulated submission failure.', $exception->getMessage());
+            }
+
+            $this->assertSame(0, ServiceSubmission::query()->where('user_id', $user->id)->count());
+            $this->assertSame(0, ServiceSubmissionFile::query()->count());
+            $this->assertSame([], Storage::disk('local')->allFiles());
+
+            $this->actingAs($user)
+                ->post('/api/services/'.$service->id.'/submissions', $this->validPayload($service))
+                ->assertCreated();
+
+            $this->assertSame(1, ServiceSubmission::query()->where('user_id', $user->id)->count());
+            $this->assertSame(1, ServiceSubmissionFile::query()->count());
+            $this->assertCount(1, Storage::disk('local')->allFiles());
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
+    }
+
+    public function test_previous_week_submissions_do_not_count_toward_the_current_week_limit(): void
+    {
+        Storage::fake('local');
+        config(['service_submissions.weekly_limit' => 1]);
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-16 12:00:00', 'UTC'));
+
+        try {
+            $user = $this->createUser();
+            $service = $this->submissionService();
+            $this->seedSubmission(
+                $user,
+                $service,
+                CarbonImmutable::parse('2026-12-13 23:59:59', 'UTC')
+            );
+
+            $this->actingAs($user)
+                ->post('/api/services/'.$service->id.'/submissions', $this->validPayload($service))
+                ->assertCreated();
+
+            $this->assertSame(2, ServiceSubmission::query()->where('user_id', $user->id)->count());
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
+    }
+
+    public function test_weekly_limit_uses_monday_boundaries_in_the_configured_application_timezone(): void
+    {
+        Storage::fake('local');
+        $originalTimezone = config('app.timezone');
+        $originalPhpTimezone = date_default_timezone_get();
+        config([
+            'app.timezone' => 'Asia/Tehran',
+            'service_submissions.weekly_limit' => 1,
+        ]);
+        date_default_timezone_set('Asia/Tehran');
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-21 00:30:00', 'Asia/Tehran'));
+
+        try {
+            $service = $this->submissionService();
+            $previousWeekUser = $this->createUser();
+            $currentWeekUser = $this->createUser();
+            $nextWeekUser = $this->createUser();
+
+            // 23:59:59 on Sunday is outside the week; 00:00:00 on Monday is
+            // inside. In UTC this instant is still Sunday evening, so using
+            // the configured timezone is what makes these boundaries correct.
+            // The following Monday 00:00:00 is exclusive and must not count.
+            $this->seedSubmission(
+                $previousWeekUser,
+                $service,
+                CarbonImmutable::parse('2026-12-20 23:59:59', 'Asia/Tehran')
+            );
+            $this->seedSubmission(
+                $currentWeekUser,
+                $service,
+                CarbonImmutable::parse('2026-12-21 00:00:00', 'Asia/Tehran')
+            );
+            $this->seedSubmission(
+                $nextWeekUser,
+                $service,
+                CarbonImmutable::parse('2026-12-28 00:00:00', 'Asia/Tehran')
+            );
+
+            $this->actingAs($previousWeekUser)
+                ->post('/api/services/'.$service->id.'/submissions', $this->validPayload($service))
+                ->assertCreated();
+
+            $this->actingAs($currentWeekUser)
+                ->postJson('/api/services/'.$service->id.'/submissions', $this->validPayload($service))
+                ->assertStatus(429)
+                ->assertJsonPath(
+                    'message',
+                    'You have reached the weekly limit of 1 service submission. Please try again next week.'
+                );
+
+            $this->actingAs($nextWeekUser)
+                ->post('/api/services/'.$service->id.'/submissions', $this->validPayload($service))
+                ->assertCreated();
+
+            $this->assertSame(2, ServiceSubmission::query()->where('user_id', $previousWeekUser->id)->count());
+            $this->assertSame(1, ServiceSubmission::query()->where('user_id', $currentWeekUser->id)->count());
+            $this->assertSame(2, ServiceSubmission::query()->where('user_id', $nextWeekUser->id)->count());
+        } finally {
+            CarbonImmutable::setTestNow();
+            date_default_timezone_set($originalPhpTimezone);
+            config(['app.timezone' => $originalTimezone]);
+        }
+    }
+
+    public function test_weekly_limit_respects_the_configured_value(): void
+    {
+        Storage::fake('local');
+        config(['service_submissions.weekly_limit' => 2]);
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-16 12:00:00', 'UTC'));
+
+        try {
+            $user = $this->createUser();
+            $service = $this->submissionService();
+            $this->seedSubmissions($user, $service, 1);
+
+            $this->actingAs($user)
+                ->post('/api/services/'.$service->id.'/submissions', $this->validPayload($service))
+                ->assertCreated();
+
+            $this->actingAs($user)
+                ->postJson('/api/services/'.$service->id.'/submissions', $this->validPayload($service))
+                ->assertStatus(429)
+                ->assertJsonPath(
+                    'message',
+                    'You have reached the weekly limit of 2 service submissions. Please try again next week.'
+                );
+
+            $this->assertSame(2, ServiceSubmission::query()->where('user_id', $user->id)->count());
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
+    }
+
+    public function test_archiving_a_service_does_not_remove_its_submissions_from_the_weekly_quota(): void
+    {
+        Storage::fake('local');
+        config(['service_submissions.weekly_limit' => 1]);
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-16 12:00:00', 'UTC'));
+
+        try {
+            $user = $this->createUser();
+            $firstService = $this->submissionService();
+            $secondService = $this->submissionService();
+
+            $this->actingAs($user)
+                ->post('/api/services/'.$firstService->id.'/submissions', $this->validPayload($firstService))
+                ->assertCreated();
+
+            $firstService->delete();
+
+            $this->actingAs($user)
+                ->postJson('/api/services/'.$secondService->id.'/submissions', $this->validPayload($secondService))
+                ->assertStatus(429);
+
+            $this->assertSame(1, ServiceSubmission::query()->where('user_id', $user->id)->count());
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
+    }
+
     /**
      * @param  array<string, mixed>  $attributes
      */
@@ -761,6 +1719,36 @@ class ServiceSubmissionTest extends ApiTestCase
                 'is_required' => false,
             ]),
         ]);
+    }
+
+    private function seedSubmissions(
+        User $user,
+        Service $service,
+        int $count,
+        ?CarbonImmutable $createdAt = null,
+    ): void {
+        for ($index = 0; $index < $count; $index++) {
+            $this->seedSubmission($user, $service, $createdAt);
+        }
+    }
+
+    private function seedSubmission(
+        User $user,
+        Service $service,
+        ?CarbonImmutable $createdAt = null,
+    ): ServiceSubmission {
+        $createdAt ??= CarbonImmutable::now((string) config('app.timezone', 'UTC'));
+        $version = $service->currentFormVersion()->firstOrFail();
+
+        $id = DB::table('service_submissions')->insertGetId([
+            'service_id' => $service->id,
+            'user_id' => $user->id,
+            'form_version_id' => $version->id,
+            'created_at' => $createdAt->format('Y-m-d H:i:s'),
+            'updated_at' => $createdAt->format('Y-m-d H:i:s'),
+        ]);
+
+        return ServiceSubmission::query()->findOrFail($id);
     }
 
     /**

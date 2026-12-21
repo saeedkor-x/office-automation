@@ -34,5 +34,24 @@ class AppServiceProvider extends ServiceProvider
                     'message' => 'Too many registration attempts. Please try again later.',
                 ], 429));
         });
+
+        RateLimiter::for('service-submissions', function (Request $request) {
+            $maxAttempts = max(
+                1,
+                (int) config('service_submissions.rate_limit.max_attempts', 10)
+            );
+            $decayMinutes = max(
+                1,
+                (int) config('service_submissions.rate_limit.decay_minutes', 1)
+            );
+            $userId = $request->user()?->getAuthIdentifier();
+            $key = $userId !== null ? 'user:'.$userId : 'ip:'.$request->ip();
+
+            return Limit::perMinute($maxAttempts, $decayMinutes)
+                ->by($key)
+                ->response(fn (Request $request, array $headers) => response()->json([
+                    'message' => 'Too many submission attempts. Please try again later.',
+                ], 429, $headers));
+        });
     }
 }

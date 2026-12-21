@@ -397,6 +397,117 @@ class ServiceFormBuilderTest extends ApiTestCase
         ])->assertCreated()
             ->assertJsonPath('validation.min_length', 2)
             ->assertJsonPath('validation.max_length', 10);
+
+        $this->postJson('/api/admin/services/'.$service->id.'/fields', [
+            'key' => 'bio',
+            'label' => 'Bio',
+            'type' => 'textarea',
+            'validation' => ['max_length' => 20001],
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['validation.max_length']);
+    }
+
+    public function test_text_length_boundaries_cover_min_max_and_the_default_submission_cap(): void
+    {
+        $admin = $this->createAdmin();
+        $service = $this->createServiceWithForm();
+        $this->actingAs($admin);
+
+        $this->postJson('/api/admin/services/'.$service->id.'/fields', [
+            'key' => 'too_long_min',
+            'label' => 'Too long minimum',
+            'type' => 'text',
+            'validation' => ['min_length' => 20001],
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['validation.min_length']);
+
+        $this->postJson('/api/admin/services/'.$service->id.'/fields', [
+            'key' => 'textarea_too_long_min',
+            'label' => 'Textarea too long minimum',
+            'type' => 'textarea',
+            'validation' => ['min_length' => 20001],
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['validation.min_length']);
+
+        $this->postJson('/api/admin/services/'.$service->id.'/fields', [
+            'key' => 'min_at_cap',
+            'label' => 'Minimum at cap',
+            'type' => 'text',
+            'validation' => ['min_length' => 20000],
+        ])->assertCreated()
+            ->assertJsonPath('validation.min_length', 20000)
+            ->assertJsonMissingPath('validation.max_length');
+
+        $this->postJson('/api/admin/services/'.$service->id.'/fields', [
+            'key' => 'max_at_cap',
+            'label' => 'Maximum at cap',
+            'type' => 'textarea',
+            'validation' => ['max_length' => 20000],
+        ])->assertCreated()
+            ->assertJsonPath('validation.max_length', 20000);
+
+        $this->postJson('/api/admin/services/'.$service->id.'/fields', [
+            'key' => 'max_over_cap',
+            'label' => 'Maximum over cap',
+            'type' => 'textarea',
+            'validation' => ['max_length' => 20001],
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['validation.max_length']);
+
+        $this->postJson('/api/admin/services/'.$service->id.'/fields', [
+            'key' => 'equal_bounds_at_cap',
+            'label' => 'Equal bounds at cap',
+            'type' => 'text',
+            'validation' => ['min_length' => 20000, 'max_length' => 20000],
+        ])->assertCreated()
+            ->assertJsonPath('validation.min_length', 20000)
+            ->assertJsonPath('validation.max_length', 20000);
+    }
+
+    public function test_unreasonable_file_counts_are_rejected_and_the_limit_is_configurable(): void
+    {
+        $admin = $this->createAdmin();
+        $service = $this->createServiceWithForm();
+        $this->actingAs($admin);
+
+        $base = [
+            'label' => 'Documents',
+            'type' => 'file',
+            'validation' => [
+                'allowed_mimes' => ['png'],
+                'min_files' => 1,
+                'max_files' => 21,
+                'max_size_mb' => 1,
+            ],
+        ];
+
+        $this->postJson('/api/admin/services/'.$service->id.'/fields', [
+            ...$base,
+            'key' => 'documents_default_over_limit',
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['validation.max_files']);
+
+        config(['service_submissions.limits.max_files_per_field' => 2]);
+
+        $this->postJson('/api/admin/services/'.$service->id.'/fields', [
+            ...$base,
+            'key' => 'documents_config_over_limit',
+            'validation' => [
+                ...$base['validation'],
+                'max_files' => 3,
+            ],
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['validation.max_files']);
+
+        $this->postJson('/api/admin/services/'.$service->id.'/fields', [
+            ...$base,
+            'key' => 'documents_at_limit',
+            'validation' => [
+                ...$base['validation'],
+                'max_files' => 2,
+            ],
+        ])->assertCreated()
+            ->assertJsonPath('validation.max_files', 2);
     }
 
     public function test_file_configuration_requires_consistent_min_max_and_megabyte_size(): void
@@ -455,5 +566,56 @@ class ServiceFormBuilderTest extends ApiTestCase
             ],
         ])->assertCreated()
             ->assertJsonPath('validation.max_size_mb', 2);
+    }
+
+    public function test_guests_and_non_admin_users_cannot_manage_form_fields(): void
+    {
+        $user = $this->createUser();
+        $service = $this->createServiceWithForm([], [
+            $this->fieldDefinition('full_name'),
+        ]);
+        $field = $service->currentFormVersion->fields->firstOrFail();
+
+        $this->getJson('/api/admin/services/'.$service->id.'/fields')->assertUnauthorized();
+        $this->postJson('/api/admin/services/'.$service->id.'/fields', [
+            'key' => 'student_number',
+            'label' => 'Student number',
+            'type' => 'text',
+        ])->assertUnauthorized();
+        $this->putJson('/api/admin/services/'.$service->id.'/fields/'.$field->id, [
+            'label' => 'Tampered',
+        ])->assertUnauthorized();
+        $this->deleteJson('/api/admin/services/'.$service->id.'/fields/'.$field->id)->assertUnauthorized();
+        $this->putJson('/api/admin/services/'.$service->id.'/fields/reorder', [
+            'field_ids' => [$field->id],
+        ])->assertUnauthorized();
+
+        $this->actingAs($user);
+        $this->getJson('/api/admin/services/'.$service->id.'/fields')->assertForbidden();
+        $this->postJson('/api/admin/services/'.$service->id.'/fields', [
+            'key' => 'student_number',
+            'label' => 'Student number',
+            'type' => 'text',
+        ])->assertForbidden();
+        $this->putJson('/api/admin/services/'.$service->id.'/fields/'.$field->id, [
+            'label' => 'Tampered',
+        ])->assertForbidden();
+        $this->patchJson('/api/admin/services/'.$service->id.'/fields/'.$field->id, [
+            'label' => 'Tampered',
+        ])->assertForbidden();
+        $this->deleteJson('/api/admin/services/'.$service->id.'/fields/'.$field->id)->assertForbidden();
+        $this->putJson('/api/admin/services/'.$service->id.'/fields/reorder', [
+            'field_ids' => [$field->id],
+        ])->assertForbidden();
+
+        $this->assertDatabaseHas('service_form_fields', [
+            'id' => $field->id,
+            'label' => 'Full name',
+        ]);
+        $this->assertDatabaseCount('service_form_fields', 1);
+        $this->assertDatabaseHas('service_form_versions', [
+            'id' => $field->form_version_id,
+            'version_number' => 1,
+        ]);
     }
 }

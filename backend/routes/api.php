@@ -44,7 +44,8 @@ Route::middleware(['auth:sanctum', 'active'])->group(function (): void {
     Route::delete('/profile', [ProfileController::class, 'destroy']);
 
     // Service form submissions
-    Route::post('/services/{service}/submissions', [ServiceSubmissionController::class, 'store']);
+    Route::post('/services/{service}/submissions', [ServiceSubmissionController::class, 'store'])
+        ->middleware('throttle:service-submissions');
     Route::get('/me/service-submissions', [MyServiceSubmissionController::class, 'index']);
     Route::get('/me/service-submissions/{submission}', [MyServiceSubmissionController::class, 'show']);
     Route::get('/me/service-submissions/{submission}/files/{file}', [ServiceSubmissionFileController::class, 'download'])

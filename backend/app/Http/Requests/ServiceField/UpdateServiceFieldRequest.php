@@ -32,15 +32,43 @@ final class UpdateServiceFieldRequest extends FormRequest
             return;
         }
 
+        $currentType = $field->type;
+        $requestedType = $this->has('type')
+            ? ServiceFieldType::tryFrom((string) $this->input('type'))
+            : $currentType;
+        $typeChanged = $requestedType !== null && $requestedType !== $currentType;
+
+        $options = $this->has('options')
+            ? $this->input('options')
+            : ($typeChanged && ! ($currentType->hasOptions() && $requestedType->hasOptions())
+                ? null
+                : $field->options);
+
+        $validation = $this->has('validation')
+            ? $this->input('validation')
+            : ($typeChanged && ! $this->sameValidationShape($currentType, $requestedType)
+                ? null
+                : $field->validation);
+
         $this->merge([
-            'label' => $this->input('label', $field->label),
-            'type' => $this->input('type', $field->type->value),
-            'is_required' => $this->input('is_required', $field->is_required),
-            'placeholder' => $this->input('placeholder', $field->placeholder),
-            'help_text' => $this->input('help_text', $field->help_text),
-            'options' => $this->input('options', $field->options),
-            'validation' => $this->input('validation', $field->validation),
+            'label' => $this->has('label') ? $this->input('label') : $field->label,
+            'type' => $this->has('type') ? $this->input('type') : $currentType->value,
+            'is_required' => $this->has('is_required') ? $this->input('is_required') : $field->is_required,
+            'placeholder' => $this->has('placeholder') ? $this->input('placeholder') : $field->placeholder,
+            'help_text' => $this->has('help_text') ? $this->input('help_text') : $field->help_text,
+            'options' => $options,
+            'validation' => $validation,
         ]);
+    }
+
+    private function sameValidationShape(ServiceFieldType $oldType, ServiceFieldType $newType): bool
+    {
+        if ($oldType === $newType) {
+            return true;
+        }
+
+        return in_array($oldType, [ServiceFieldType::Text, ServiceFieldType::Textarea], true)
+            && in_array($newType, [ServiceFieldType::Text, ServiceFieldType::Textarea], true);
     }
 
     public function rules(): array

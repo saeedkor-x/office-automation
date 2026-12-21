@@ -6,8 +6,13 @@ namespace Tests\Feature\Services;
 
 use App\Models\Service;
 use App\Models\ServiceSubmission;
+use App\Services\ServiceCatalogManager;
+use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Support\Facades\Storage;
+use Mockery;
+use RuntimeException;
 use Tests\Feature\ApiTestCase;
+use Throwable;
 
 class ServiceManagementTest extends ApiTestCase
 {
@@ -268,6 +273,7 @@ class ServiceManagementTest extends ApiTestCase
     {
         $user = $this->createUser();
         $category = $this->createCategory();
+        $service = $this->createServiceWithForm(['title' => 'Protected service']);
 
         $this->actingAs($user)
             ->getJson('/api/admin/services')
@@ -279,6 +285,29 @@ class ServiceManagementTest extends ApiTestCase
                 'category_ids' => [$category->id],
                 'fields' => [$this->fieldDefinition('full_name')],
             ])->assertForbidden();
+
+        $this->actingAs($user)
+            ->getJson('/api/admin/services/'.$service->id)
+            ->assertForbidden();
+
+        $this->actingAs($user)
+            ->putJson('/api/admin/services/'.$service->id, ['title' => 'Changed'])
+            ->assertForbidden();
+
+        $this->actingAs($user)
+            ->patchJson('/api/admin/services/'.$service->id.'/status', ['is_active' => false])
+            ->assertForbidden();
+
+        $this->actingAs($user)
+            ->deleteJson('/api/admin/services/'.$service->id)
+            ->assertForbidden();
+
+        $this->assertDatabaseHas('services', [
+            'id' => $service->id,
+            'title' => 'Protected service',
+            'is_active' => 1,
+            'deleted_at' => null,
+        ]);
     }
 
     public function test_display_image_is_optional_and_service_information_includes_conditions_and_price(): void
@@ -383,5 +412,194 @@ class ServiceManagementTest extends ApiTestCase
             'category_ids' => [],
         ])->assertUnprocessable()
             ->assertJsonValidationErrors(['category_ids']);
+    }
+
+    public function test_storage_failure_while_creating_a_service_does_not_persist_database_changes(): void
+    {
+        $admin = $this->createAdmin();
+        $category = $this->createCategory();
+
+        $failingDisk = Mockery::mock(Filesystem::class);
+        $failingDisk->shouldReceive('putFileAs')->once()->andReturn(false);
+        Storage::set('public', $failingDisk);
+
+        $this->actingAs($admin);
+        $this->withoutExceptionHandling();
+
+        try {
+            $this->post('/api/admin/services', [
+                'title' => 'Storage failure',
+                'category_ids' => [$category->id],
+                'image' => $this->fakePng('service.png'),
+                'fields' => [$this->fieldDefinition('full_name')],
+            ]);
+
+            $this->fail('Expected the storage failure to abort service creation.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame('Unable to store the service image.', $exception->getMessage());
+        }
+
+        $this->assertDatabaseCount('services', 0);
+        $this->assertDatabaseCount('category_service', 0);
+        $this->assertDatabaseCount('service_form_versions', 0);
+        $this->assertDatabaseCount('service_form_fields', 0);
+    }
+
+    public function test_storage_failure_while_replacing_a_service_image_preserves_existing_data(): void
+    {
+        $admin = $this->createAdmin();
+        $category = $this->createCategory();
+        $fakeDisk = Storage::fake('public');
+        $this->actingAs($admin);
+
+        $created = $this->post('/api/admin/services', [
+            'title' => 'Original title',
+            'category_ids' => [$category->id],
+            'image' => $this->fakePng('original.png'),
+            'fields' => [$this->fieldDefinition('full_name')],
+        ])->assertCreated();
+
+        $service = Service::query()->findOrFail($created->json('id'));
+        $originalPath = $service->image_path;
+
+        $failingDisk = Mockery::mock(Filesystem::class);
+        $failingDisk->shouldReceive('putFileAs')->once()->andReturn(false);
+        Storage::set('public', $failingDisk);
+
+        $this->withoutExceptionHandling();
+
+        try {
+            $this->put('/api/admin/services/'.$service->id, [
+                'title' => 'Changed title',
+                'image' => $this->fakePng('replacement.png'),
+            ]);
+
+            $this->fail('Expected the storage failure to abort the service update.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame('Unable to store the service image.', $exception->getMessage());
+        }
+
+        $fresh = $service->fresh();
+        $this->assertSame('Original title', $fresh->title);
+        $this->assertSame($originalPath, $fresh->image_path);
+
+        Storage::set('public', $fakeDisk);
+        $fakeDisk->assertExists($originalPath);
+        $this->assertSame([$originalPath], $fakeDisk->allFiles());
+    }
+
+    public function test_failed_database_transaction_removes_newly_stored_service_image(): void
+    {
+        $fakeDisk = Storage::fake('public');
+        $category = $this->createCategory();
+
+        try {
+            app(ServiceCatalogManager::class)->create([
+                'title' => 'Duplicate field keys',
+                'category_ids' => [$category->id],
+                'is_active' => true,
+            ], [
+                $this->fieldDefinition('full_name'),
+                $this->fieldDefinition('full_name'),
+            ], $this->fakePng('service.png'));
+
+            $this->fail('Expected duplicate field keys to fail the transaction.');
+        } catch (Throwable) {
+            // The unique field key constraint aborts the transaction after the
+            // image was stored, exercising the cleanup path.
+        }
+
+        $this->assertDatabaseCount('services', 0);
+        $this->assertDatabaseCount('category_service', 0);
+        $this->assertDatabaseCount('service_form_versions', 0);
+        $this->assertDatabaseCount('service_form_fields', 0);
+        $this->assertSame([], $fakeDisk->allFiles());
+    }
+
+    public function test_admin_can_replace_a_service_image_and_previous_file_is_removed(): void
+    {
+        $admin = $this->createAdmin();
+        $category = $this->createCategory();
+        $fakeDisk = Storage::fake('public');
+        $this->actingAs($admin);
+
+        $created = $this->post('/api/admin/services', [
+            'title' => 'Replace image',
+            'category_ids' => [$category->id],
+            'image' => $this->fakePng('original.png'),
+            'fields' => [$this->fieldDefinition('full_name')],
+        ])->assertCreated();
+
+        $service = Service::query()->findOrFail($created->json('id'));
+        $oldPath = $service->image_path;
+
+        $this->put('/api/admin/services/'.$service->id, [
+            'image' => $this->fakePng('replacement.png'),
+        ])->assertOk();
+
+        $newPath = $service->fresh()->image_path;
+
+        $this->assertNotNull($newPath);
+        $this->assertNotSame($oldPath, $newPath);
+        $fakeDisk->assertMissing($oldPath);
+        $fakeDisk->assertExists($newPath);
+    }
+
+    public function test_service_activation_state_can_be_changed_through_update_requests(): void
+    {
+        $admin = $this->createAdmin();
+        $service = $this->createServiceWithForm();
+        $this->actingAs($admin);
+
+        $this->patchJson('/api/admin/services/'.$service->id, [
+            'is_active' => false,
+        ])->assertOk()
+            ->assertJsonPath('is_active', false);
+
+        $this->assertDatabaseHas('services', [
+            'id' => $service->id,
+            'is_active' => 0,
+        ]);
+        $this->getJson('/api/services/'.$service->id)->assertNotFound();
+
+        $this->putJson('/api/admin/services/'.$service->id, [
+            'title' => 'Reactivated service',
+            'is_active' => true,
+        ])->assertOk()
+            ->assertJsonPath('title', 'Reactivated service')
+            ->assertJsonPath('is_active', true);
+
+        $this->assertDatabaseHas('services', [
+            'id' => $service->id,
+            'title' => 'Reactivated service',
+            'is_active' => 1,
+        ]);
+        $this->getJson('/api/services/'.$service->id)
+            ->assertOk()
+            ->assertJsonPath('id', $service->id);
+
+        $this->patchJson('/api/admin/services/'.$service->id, [
+            'is_active' => 'not-a-boolean',
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['is_active']);
+    }
+
+    public function test_guests_cannot_manage_services(): void
+    {
+        $service = $this->createServiceWithForm(['title' => 'Guest protected']);
+
+        $this->getJson('/api/admin/services')->assertUnauthorized();
+        $this->postJson('/api/admin/services', ['title' => 'Nope'])->assertUnauthorized();
+        $this->getJson('/api/admin/services/'.$service->id)->assertUnauthorized();
+        $this->putJson('/api/admin/services/'.$service->id, ['title' => 'Changed'])->assertUnauthorized();
+        $this->patchJson('/api/admin/services/'.$service->id.'/status', ['is_active' => false])->assertUnauthorized();
+        $this->deleteJson('/api/admin/services/'.$service->id)->assertUnauthorized();
+
+        $this->assertDatabaseHas('services', [
+            'id' => $service->id,
+            'title' => 'Guest protected',
+            'is_active' => 1,
+            'deleted_at' => null,
+        ]);
     }
 }

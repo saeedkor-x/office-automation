@@ -21,6 +21,7 @@ final class UpdateServiceRequest extends FormRequest
             'conditions' => ['nullable', 'string'],
             'category_ids' => ['sometimes', 'required', 'array', 'min:1'],
             'category_ids.*' => ['integer', 'distinct', 'exists:categories,id'],
+            'is_active' => ['sometimes', 'boolean'],
             'image' => ['sometimes', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
             'remove_image' => ['sometimes', 'boolean'],
             'price' => ['sometimes', 'integer', 'min:0'],

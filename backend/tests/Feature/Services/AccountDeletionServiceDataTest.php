@@ -9,7 +9,11 @@ use App\Models\ServiceSubmission;
 use App\Models\ServiceSubmissionAnswer;
 use App\Models\ServiceSubmissionFile;
 use App\Models\User;
+use App\Services\UserAccountDeleter;
+use Illuminate\Contracts\Filesystem\Filesystem;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
+use Mockery;
 use Tests\Feature\ApiTestCase;
 
 class AccountDeletionServiceDataTest extends ApiTestCase
@@ -86,6 +90,36 @@ class AccountDeletionServiceDataTest extends ApiTestCase
         $this->assertDatabaseHas('service_submissions', ['id' => $otherSubmission->id, 'user_id' => $other->id]);
         $this->assertDatabaseHas('service_submission_files', ['id' => $otherFile->id]);
         Storage::disk('local')->assertExists($otherFile->path);
+    }
+
+    public function test_account_deletion_succeeds_and_logs_when_a_file_cannot_be_removed_after_commit(): void
+    {
+        $fakeDisk = Storage::fake('local');
+        $target = $this->createUser();
+        $service = $this->submissionService();
+        $submission = $this->submitFile($target, $service, 'target-id.png');
+        $file = ServiceSubmissionFile::query()->where('submission_id', $submission->id)->firstOrFail();
+
+        $fakeDisk->assertExists($file->path);
+
+        $failingDisk = Mockery::mock(Filesystem::class);
+        $failingDisk->shouldReceive('delete')->once()->andReturn(false);
+        Storage::set('local', $failingDisk);
+        Log::spy();
+
+        app(UserAccountDeleter::class)->delete($target);
+
+        $this->assertDatabaseMissing('users', ['id' => $target->id]);
+        $this->assertDatabaseMissing('service_submissions', ['id' => $submission->id]);
+        $this->assertDatabaseMissing('service_submission_files', ['id' => $file->id]);
+        $this->assertDatabaseHas('services', ['id' => $service->id]);
+
+        Log::shouldHaveReceived('warning')
+            ->once()
+            ->withArgs(fn (string $message, array $context): bool => $message === 'Some files belonging to a deleted user could not be removed.'
+                && $context['user_id'] === $target->id
+                && $context['disk'] === 'local'
+                && $context['file_count'] === 1);
     }
 
     private function submissionService()
