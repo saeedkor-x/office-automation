@@ -30,6 +30,7 @@ final class ServiceSubmissionResource extends JsonResource
                 'id' => $this->formVersion->id,
                 'version_number' => (int) $this->formVersion->version_number,
             ],
+            'ticket' => $this->whenLoaded('ticket', fn () => $this->ticket->only('id', 'tracking_code', 'status', 'delivery_method')),
             'submitted_at' => $this->created_at?->toIso8601String(),
             'fields' => $this->formVersion->fields->map(function ($field) use ($answersByField, $filesByField): array {
                 $fieldFiles = $field->type === ServiceFieldType::File

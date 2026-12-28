@@ -359,6 +359,7 @@ class ServiceManagementTest extends ApiTestCase
 
         $this->actingAs($user)
             ->postJson('/api/services/'.$service->id.'/submissions', [
+                'delivery_method' => 'online',
                 'form_version_id' => $version->id,
                 'answers' => ['full_name' => 'Jane Doe'],
             ])
@@ -372,6 +373,7 @@ class ServiceManagementTest extends ApiTestCase
 
         $this->actingAs($user)
             ->postJson('/api/services/'.$service->id.'/submissions', [
+                'delivery_method' => 'online',
                 'form_version_id' => $version->id,
                 'answers' => ['full_name' => 'Jane Doe'],
             ])

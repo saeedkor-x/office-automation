@@ -1,81 +1,80 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Services;
 
+use App\Exceptions\Tickets\TicketConflict;
+use App\Jobs\DeletePrivateFiles;
+use App\Models\Ticket;
+use App\Models\TicketCorrectionRound;
+use App\Models\TicketCorrectionValue;
+use App\Models\TicketFile;
 use App\Models\User;
+use App\Queries\Tickets\UnpaidTickets;
+use App\Services\Tickets\TicketEligibility;
+use App\Services\Tickets\WaitingRules;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Storage;
 
 final class UserAccountDeleter
 {
     public function delete(User $user): void
     {
-        $user->loadMissing(['tickets.attachments', 'serviceSubmissions.files']);
-
-        /** @var array<string, list<string>> $filesByDisk */
-        $filesByDisk = [];
-
-        foreach ($user->tickets as $ticket) {
-            if ($ticket->result_file_path) {
-                $filesByDisk['public'][] = $ticket->result_file_path;
+        try {
+            DB::transaction(function () use ($user) {
+                $owner = User::lockForUpdate()->findOrFail($user->id);
+                $blocking = UnpaidTickets::references($owner->tickets());
+                if ($blocking) {
+                    throw new TicketConflict('UNPAID_TICKETS_EXIST', 'برای حذف حساب ابتدا پرونده‌های تسویه‌نشده را بررسی کنید.', ['count' => count($blocking), 'tickets' => $blocking]);
+                }
+                $paths = [];
+                $originalFiles = DB::table('service_submission_files')->whereIn('submission_id', $owner->serviceSubmissions()->select('id'))->get(['disk', 'path']);
+                foreach ($originalFiles as $file) {
+                    $paths[$file->disk][] = $file->path;
+                }
+                foreach ($owner->tickets()->orderBy('tickets.id')->lockForUpdate()->get() as $ticket) {
+                    $this->removeCase($ticket, $paths);
+                }
+                DB::table(config('session.table', 'sessions'))->where('user_id', $owner->id)->delete();
+                $owner->delete();
+                DB::afterCommit(function () use ($paths, $owner) {
+                    foreach ($paths as $disk => $files) {
+                        DeletePrivateFiles::attempt(array_values(array_unique($files)), $owner->id, $disk);
+                    }
+                });
+            });
+        } catch (QueryException $e) {
+            if (($e->errorInfo[1] ?? 0) === 1451 || str_contains($e->getMessage(), 'FOREIGN KEY constraint failed')) {
+                throw new TicketConflict('ACCOUNT_REFERENCE_EXISTS', 'یک سابقهٔ وابسته مانع حذف حساب است.');
             }
+            throw $e;
+        }
+    }
 
-            foreach ($ticket->attachments as $attachment) {
-                $filesByDisk['public'][] = $attachment->file_path;
+    private function removeCase(Ticket $ticket, array &$paths): void
+    {
+        // Even model deletion hooks see a terminal case. All history and rows
+        // below belong to the same hard deletion and are restored on failure.
+        if (in_array($ticket->status, TicketEligibility::OPEN, true)) {
+            $ticket->status = 'cancelled';
+            $ticket->closed_at = now('UTC');
+            WaitingRules::update($ticket, null);
+            foreach ($ticket->corrections()->whereNull('ended_at')->orderBy('id')->get() as $request) {
+                $request->finish();
             }
         }
-
-        // Service submissions may contain sensitive personal documents. They
-        // live on the private "local" disk and are removed after the database
-        // transaction commits.
-        foreach ($user->serviceSubmissions as $submission) {
-            foreach ($submission->files as $file) {
-                $filesByDisk[$file->disk][] = $file->path;
-            }
+        $requests = $ticket->corrections()->select('id');
+        $rounds = TicketCorrectionRound::whereIn('request_id', $requests);
+        $values = TicketCorrectionValue::whereIn('round_id', (clone $rounds)->select('id'));
+        $files = TicketFile::whereIn('message_id', $ticket->messages()->select('id'))->orWhereIn('result_id', $ticket->results()->select('id'))->orWhereIn('correction_value_id', (clone $values)->select('id'));
+        foreach ((clone $files)->get(['disk', 'path']) as $file) {
+            $paths[$file->disk][] = $file->path;
         }
-
-        DB::transaction(function () use ($user): void {
-            DB::table((string) config('session.table', 'sessions'))
-                ->where('user_id', $user->getKey())
-                ->delete();
-
-            // Deleting the user cascades to service_submissions (cascadeOnDelete),
-            // then to submission answers and file metadata. Ticket cascades are
-            // existing behaviour and remain unchanged.
-            $user->delete();
-        });
-
-        // File storage is not part of the database transaction. Files are only
-        // deleted after a successful commit, so a failed database deletion
-        // cannot leave rows pointing at missing files. If a filesystem delete
-        // fails after commit, the database rows are already gone and the
-        // failure is logged for later cleanup.
-        foreach ($filesByDisk as $disk => $paths) {
-            $paths = array_values(array_unique(array_filter($paths)));
-
-            if ($paths === []) {
-                continue;
-            }
-
-            try {
-                $deleted = Storage::disk($disk)->delete($paths);
-            } catch (\Throwable $exception) {
-                // The database rows are already gone. Do not fail the account
-                // deletion response because of a filesystem problem; keep the
-                // details in the log so an operator can clean up leftovers.
-                report($exception);
-
-                continue;
-            }
-
-            if (! $deleted) {
-                Log::warning('Some files belonging to a deleted user could not be removed.', [
-                    'user_id' => $user->getKey(),
-                    'disk' => $disk,
-                    'file_count' => count($paths),
-                ]);
-            }
-        }
+        $files->delete();
+        $values->delete();
+        $rounds->delete();
+        $ticket->messages()->whereNotNull('reply_to_id')->delete();
+        $ticket->delete();
     }
 }

@@ -2,10 +2,14 @@
 
 use App\Http\Middleware\AdminMiddleware;
 use App\Http\Middleware\EnsureUserIsActive;
+use App\Http\Middleware\TicketAccess;
+use App\Http\Middleware\TicketErrorResponse;
+use Illuminate\Contracts\Auth\Middleware\AuthenticatesRequests;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Request;
+use Illuminate\Routing\Middleware\SubstituteBindings;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
@@ -16,6 +20,15 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->statefulApi();
+        $middleware->prependToPriorityList(
+            AuthenticatesRequests::class,
+            TicketErrorResponse::class,
+        );
+
+        $middleware->prependToPriorityList(
+            SubstituteBindings::class,
+            TicketAccess::class,
+        );
 
         $middleware->alias([
             'admin' => AdminMiddleware::class,

@@ -70,14 +70,14 @@ class UserManagementTest extends ApiTestCase
 
     public function test_admin_can_delete_a_user_and_related_data(): void
     {
-        Storage::fake('public');
+        Storage::fake('local');
 
         $admin = $this->createAdmin();
         $user = $this->createUser();
         $ticket = $this->createTicketWithAttachment($user);
 
-        Storage::disk('public')->put('tickets/result.pdf', 'result');
-        Storage::disk('public')->put('tickets/upload.pdf', 'upload');
+        Storage::disk('local')->put('tickets/result.pdf', 'result');
+        Storage::disk('local')->put('tickets/upload.pdf', 'upload');
 
         DB::table('sessions')->insert([
             'id' => 'delete-session',
@@ -92,12 +92,12 @@ class UserManagementTest extends ApiTestCase
 
         $this->assertDatabaseMissing('users', ['id' => $user->id]);
         $this->assertDatabaseMissing('tickets', ['id' => $ticket->id]);
-        $this->assertDatabaseMissing('ticket_attachments', ['ticket_id' => $ticket->id]);
+        $this->assertDatabaseMissing('ticket_files', ['path' => 'tickets/upload.pdf']);
         $this->assertDatabaseMissing('sessions', ['id' => 'delete-session']);
         $this->assertDatabaseHas('users', ['id' => $admin->id]);
 
-        Storage::disk('public')->assertMissing('tickets/result.pdf');
-        Storage::disk('public')->assertMissing('tickets/upload.pdf');
+        Storage::disk('local')->assertMissing('tickets/result.pdf');
+        Storage::disk('local')->assertMissing('tickets/upload.pdf');
     }
 
     public function test_admin_password_reset_invalidates_all_sessions(): void

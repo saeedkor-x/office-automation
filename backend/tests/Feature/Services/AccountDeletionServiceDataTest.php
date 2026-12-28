@@ -143,6 +143,7 @@ class AccountDeletionServiceDataTest extends ApiTestCase
 
         $response = $this->actingAs($user)
             ->post('/api/services/'.$service->id.'/submissions', [
+                'delivery_method' => 'online',
                 'form_version_id' => $version->id,
                 'files' => [
                     'documents' => [$this->fakePng($fileName)],
@@ -150,6 +151,9 @@ class AccountDeletionServiceDataTest extends ApiTestCase
             ])
             ->assertCreated();
 
-        return ServiceSubmission::query()->findOrFail($response->json('id'));
+        $submission = ServiceSubmission::query()->findOrFail($response->json('id'));
+        $submission->ticket()->update(['is_paid' => true]);
+
+        return $submission;
     }
 }

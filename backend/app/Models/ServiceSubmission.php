@@ -7,6 +7,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class ServiceSubmission extends Model
 {
@@ -15,6 +16,11 @@ class ServiceSubmission extends Model
         'user_id',
         'form_version_id',
     ];
+
+    public function ticket(): HasOne
+    {
+        return $this->hasOne(Ticket::class, 'submission_id');
+    }
 
     public function service(): BelongsTo
     {

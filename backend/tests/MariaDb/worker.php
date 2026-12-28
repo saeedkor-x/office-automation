@@ -9,6 +9,8 @@ use App\Models\User;
 use App\Services\ServiceCatalogManager;
 use App\Services\ServiceSubmissionService;
 use Illuminate\Contracts\Console\Kernel;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -43,6 +45,19 @@ if (is_string($marker) && $marker !== '') {
 try {
     $task = (string) ($payload['task'] ?? '');
 
+    if ($task === 'ticket_http') {
+        $identity = DB::selectOne('select database() as db, @@datadir as dir, @@bind_address as addr');
+        if ($identity->db !== getenv('SERVICES_MARIADB_TEST_DATABASE') || $identity->addr !== '127.0.0.1' || ! getenv('TICKETS_TEST_DATADIR') || ! realpath(getenv('TICKETS_TEST_DATADIR')) || realpath($identity->dir) !== realpath(getenv('TICKETS_TEST_DATADIR'))) {
+            throw new LogicException('Expected disposable Tickets server.');
+        }
+        config(['session.driver' => 'database', 'session.connection' => DB::getDefaultConnection()]);
+        Auth::guard('sanctum')->setUser(User::findOrFail($payload['actor']));
+        $request = Request::create($payload['uri'], $payload['method'], [], [], [], ['HTTP_ACCEPT' => 'application/json', 'CONTENT_TYPE' => 'application/json'], json_encode($payload['body'], JSON_THROW_ON_ERROR));
+        $response = $app->make(Illuminate\Contracts\Http\Kernel::class)->handle($request);
+        $body = json_decode($response->getContent(), true);
+        echo json_encode(['status' => $response->getStatusCode(), 'code' => $body['code'] ?? null, 'database' => $identity->db], JSON_THROW_ON_ERROR);
+        exit(0);
+    }
     if ($task === 'submit') {
         $service = Service::query()->findOrFail((int) $payload['service_id']);
         $version = ServiceFormVersion::query()->findOrFail((int) $payload['version_id']);
@@ -54,7 +69,8 @@ try {
             $service,
             $version,
             $answers,
-            []
+            [],
+            'online',
         );
 
         echo json_encode([

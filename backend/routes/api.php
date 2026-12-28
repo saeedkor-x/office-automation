@@ -16,7 +16,6 @@ use App\Http\Controllers\Api\ServiceController;
 use App\Http\Controllers\Api\ServiceFormController;
 use App\Http\Controllers\Api\ServiceSubmissionController;
 use App\Http\Controllers\Api\ServiceSubmissionFileController;
-use App\Http\Controllers\Api\TicketController;
 use Illuminate\Support\Facades\Route;
 
 // Public catalog
@@ -45,15 +44,11 @@ Route::middleware(['auth:sanctum', 'active'])->group(function (): void {
 
     // Service form submissions
     Route::post('/services/{service}/submissions', [ServiceSubmissionController::class, 'store'])
-        ->middleware('throttle:service-submissions');
+        ->withTrashed()->middleware('throttle:service-submissions');
     Route::get('/me/service-submissions', [MyServiceSubmissionController::class, 'index']);
     Route::get('/me/service-submissions/{submission}', [MyServiceSubmissionController::class, 'show']);
     Route::get('/me/service-submissions/{submission}/files/{file}', [ServiceSubmissionFileController::class, 'download'])
         ->name('service-submissions.files.download');
-
-    Route::get('/tickets', [TicketController::class, 'index']);
-    Route::post('/tickets', [TicketController::class, 'store']);
-    Route::get('/tickets/{ticket}', [TicketController::class, 'show']);
 
     // Existing admin-only content routes.
     Route::middleware('admin')->group(function (): void {
@@ -61,7 +56,6 @@ Route::middleware(['auth:sanctum', 'active'])->group(function (): void {
         Route::put('/announcements/{announcement}', [AnnouncementController::class, 'update']);
         Route::delete('/announcements/{announcement}', [AnnouncementController::class, 'destroy']);
 
-        Route::post('/tickets/{ticket}/manage', [TicketController::class, 'manage']);
     });
 
     // Admin catalog, form builder, submissions, and user management.
@@ -109,3 +103,5 @@ Route::middleware(['auth:sanctum', 'active'])->group(function (): void {
         Route::delete('/users/{user}', [AdminUserController::class, 'destroy']);
     });
 });
+
+require __DIR__.'/tickets.php';

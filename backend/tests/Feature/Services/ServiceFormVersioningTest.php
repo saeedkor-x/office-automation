@@ -196,6 +196,7 @@ class ServiceFormVersioningTest extends ApiTestCase
 
         $this->actingAs($user)
             ->postJson('/api/services/'.$service->id.'/submissions', [
+                'delivery_method' => 'online',
                 'form_version_id' => $versionOne->id,
                 'answers' => [
                     'choice' => 'a',
@@ -249,8 +250,10 @@ class ServiceFormVersioningTest extends ApiTestCase
             ->assertJsonPath('fields.1.type', 'text')
             ->assertJsonPath('fields.1.value', 'hello');
 
+        $this->actingAs($user)->postJson('/api/me/tickets/'.$user->tickets()->firstOrFail()->id.'/cancel')->assertOk();
         $this->actingAs($user)
             ->postJson('/api/services/'.$service->id.'/submissions', [
+                'delivery_method' => 'online',
                 'form_version_id' => $versionTwo->id,
                 'answers' => [
                     'choice' => 'custom text',
@@ -409,6 +412,7 @@ class ServiceFormVersioningTest extends ApiTestCase
         $version = $service->currentFormVersion()->firstOrFail();
 
         return $this->actingAs($user)->postJson('/api/services/'.$service->id.'/submissions', [
+            'delivery_method' => 'online',
             'form_version_id' => $version->id,
             'answers' => $answers,
         ]);

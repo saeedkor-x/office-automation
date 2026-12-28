@@ -69,9 +69,9 @@ class ProfileController extends Controller
             abort(403, 'The administrator account cannot be deleted.');
         }
 
-        $sessions->invalidateAll($user);
-        $sessions->logoutCurrent($request);
+        $sessions->ensureDatabaseSessionConfiguration();
         $deleter->delete($user);
+        $sessions->logoutCurrent($request);
 
         return response()->json([
             'message' => 'Account deleted.',

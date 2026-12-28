@@ -30,6 +30,9 @@ final class ServiceSubmissionController extends Controller
             $version,
             is_array($answers) ? $answers : [],
             $files,
+            $request->validated('delivery_method'),
+            $request->header('Idempotency-Key'),
+            $request->input('files') ?? [],
         );
 
         return (new ServiceSubmissionResource($submission))

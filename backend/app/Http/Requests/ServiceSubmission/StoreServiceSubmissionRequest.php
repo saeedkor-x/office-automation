@@ -7,6 +7,7 @@ namespace App\Http\Requests\ServiceSubmission;
 use App\Models\Service;
 use App\Models\ServiceFormField;
 use App\Models\ServiceFormVersion;
+use App\Queries\Tickets\SubmissionReplay;
 use App\Support\ServiceSubmissionValidator;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Http\UploadedFile;
@@ -27,21 +28,24 @@ final class StoreServiceSubmissionRequest extends FormRequest
     {
         $service = $this->route('service');
 
-        // Inactive, archived, and category-hidden services behave as if they
-        // are not in the public catalog. This runs before validation and
-        // returns a clean 404.
-        abort_unless(
-            $service instanceof Service && $service->isPubliclyAvailable(),
-            404
-        );
+        abort_unless($service instanceof Service, 404);
+        $actor = $this->user();
+        if (! $actor || $actor->isAdmin()) {
+            return false;
+        }
+        if (! $service->isPubliclyAvailable()) {
+            $key = $this->header('Idempotency-Key');
+            abort_unless(is_string($key) && strlen($key) <= 64 && app(SubmissionReplay::class)->find($actor->id, $service->id, hash('sha256', $key)), 404);
+        }
 
-        return $this->user() !== null;
+        return true;
     }
 
     public function rules(): array
     {
         return [
             'form_version_id' => ['required', 'integer', 'min:1'],
+            'delivery_method' => ['required', 'in:online,in_person'],
             'answers' => ['nullable', 'array'],
             'files' => ['nullable', 'array'],
         ];
@@ -50,6 +54,10 @@ final class StoreServiceSubmissionRequest extends FormRequest
     public function withValidator(Validator $validator): void
     {
         $validator->after(function (Validator $validator): void {
+            $key = $this->header('Idempotency-Key');
+            if ($key !== null && ! preg_match('/^[!-~]{1,64}$/D', $key)) {
+                $validator->errors()->add('Idempotency-Key', 'کلید نامعتبر است.');
+            }
             if ($validator->errors()->has('form_version_id')) {
                 return;
             }
@@ -60,7 +68,7 @@ final class StoreServiceSubmissionRequest extends FormRequest
                 return;
             }
 
-            $version = $service->currentFormVersion;
+            $version = $key === null ? $service->currentFormVersion : $service->formVersions()->find($this->input('form_version_id'));
 
             if ($version === null) {
                 $validator->errors()->add('form_version_id', 'This service does not have a form.');
@@ -77,8 +85,15 @@ final class StoreServiceSubmissionRequest extends FormRequest
                 return;
             }
 
-            $fields = $version->fields()->get();
             $this->resolvedVersion = $version;
+            // A replay may refer to old field definitions. Validate a new keyed
+            // operation under the service lock after checking its stored fingerprint.
+            if ($key !== null) {
+                $this->resolvedFiles = $this->file('files', []);
+
+                return;
+            }
+            $fields = $version->fields()->get();
             $this->resolvedFields = $fields;
             $this->resolvedFiles = app(ServiceSubmissionValidator::class)->validate(
                 $fields,

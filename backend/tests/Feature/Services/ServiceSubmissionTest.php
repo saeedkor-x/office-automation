@@ -61,6 +61,7 @@ class ServiceSubmissionTest extends ApiTestCase
         $service = $this->submissionService();
 
         $this->postJson('/api/services/'.$service->id.'/submissions', [
+            'delivery_method' => 'online',
             'form_version_id' => $service->currentFormVersion->id,
             'answers' => ['full_name' => 'Jane Doe'],
         ])->assertUnauthorized();
@@ -76,11 +77,13 @@ class ServiceSubmissionTest extends ApiTestCase
         $this->actingAs($user);
 
         $this->postJson('/api/services/'.$inactive->id.'/submissions', [
+            'delivery_method' => 'online',
             'form_version_id' => $inactive->currentFormVersion->id,
             'answers' => ['full_name' => 'Jane'],
         ])->assertNotFound();
 
         $this->postJson('/api/services/'.$archived->id.'/submissions', [
+            'delivery_method' => 'online',
             'form_version_id' => $archived->currentFormVersion->id,
             'answers' => ['full_name' => 'Jane'],
         ])->assertNotFound();
@@ -172,6 +175,7 @@ class ServiceSubmissionTest extends ApiTestCase
 
         $this->actingAs($user)
             ->postJson('/api/services/'.$service->id.'/submissions', [
+                'delivery_method' => 'online',
                 'form_version_id' => $oldVersion->id,
                 'answers' => ['full_name' => 'Jane Doe', 'gender' => 'female'],
             ])
@@ -253,13 +257,14 @@ class ServiceSubmissionTest extends ApiTestCase
             ->assertJsonPath('user.id', $owner->id);
     }
 
-    public function test_optional_fields_can_be_omitted_and_multiple_submissions_are_allowed(): void
+    public function test_optional_fields_can_be_omitted_and_resubmission_requires_the_previous_case_to_end(): void
     {
         Storage::fake('local');
         $user = $this->createUser();
         $service = $this->submissionService();
 
         $minimal = [
+            'delivery_method' => 'online',
             'form_version_id' => $service->currentFormVersion->id,
             'answers' => [
                 'full_name' => 'Jane Doe',
@@ -276,9 +281,9 @@ class ServiceSubmissionTest extends ApiTestCase
             ->assertJsonPath('fields.1.value', null)
             ->assertJsonPath('fields.3.value', null);
 
-        $this->actingAs($user)
-            ->post('/api/services/'.$service->id.'/submissions', $minimal)
-            ->assertCreated();
+        $this->actingAs($user)->postJson('/api/services/'.$service->id.'/submissions', $minimal)->assertConflict()->assertJsonPath('code', 'OPEN_TICKET_EXISTS');
+        $this->postJson('/api/me/tickets/'.$user->tickets()->firstOrFail()->id.'/cancel')->assertOk();
+        $this->post('/api/services/'.$service->id.'/submissions', $minimal)->assertCreated();
 
         $this->assertDatabaseCount('service_submissions', 2);
         $this->assertSame(2, ServiceSubmission::query()->where('user_id', $user->id)->count());
@@ -297,6 +302,7 @@ class ServiceSubmissionTest extends ApiTestCase
             ->assertJsonValidationErrors(['form_version_id']);
 
         $this->postJson('/api/services/'.$service->id.'/submissions', [
+            'delivery_method' => 'online',
             'form_version_id' => 999999,
             'answers' => ['full_name' => 'Jane Doe', 'gender' => 'female'],
         ])->assertUnprocessable()
@@ -356,6 +362,7 @@ class ServiceSubmissionTest extends ApiTestCase
 
         $this->actingAs($user)
             ->post('/api/services/'.$service->id.'/submissions', [
+                'delivery_method' => 'online',
                 'form_version_id' => $version->id,
                 'answers' => [
                     'full_name' => 'Jane Doe',
@@ -427,6 +434,7 @@ class ServiceSubmissionTest extends ApiTestCase
         $this->actingAs($user);
 
         $invalid = [
+            'delivery_method' => 'online',
             'form_version_id' => $version->id,
             'answers' => [
                 'code' => 'abc',
@@ -450,6 +458,7 @@ class ServiceSubmissionTest extends ApiTestCase
             ]);
 
         $tooMany = [
+            'delivery_method' => 'online',
             'form_version_id' => $version->id,
             'answers' => [
                 'code' => 'abcde',
@@ -498,6 +507,7 @@ class ServiceSubmissionTest extends ApiTestCase
 
         $response = $this->actingAs($user)
             ->post('/api/services/'.$service->id.'/submissions', [
+                'delivery_method' => 'online',
                 'form_version_id' => $version->id,
                 'files' => [
                     'documents' => [
@@ -544,6 +554,7 @@ class ServiceSubmissionTest extends ApiTestCase
         $this->actingAs($user);
 
         $this->post('/api/services/'.$service->id.'/submissions', [
+            'delivery_method' => 'online',
             'form_version_id' => $version->id,
             'files' => [
                 'documents' => [$this->fakePng('one.png')],
@@ -552,6 +563,7 @@ class ServiceSubmissionTest extends ApiTestCase
             ->assertJsonValidationErrors(['files.documents']);
 
         $this->post('/api/services/'.$service->id.'/submissions', [
+            'delivery_method' => 'online',
             'form_version_id' => $version->id,
             'files' => [
                 'documents' => [
@@ -588,12 +600,14 @@ class ServiceSubmissionTest extends ApiTestCase
         $this->actingAs($user);
 
         $this->postJson('/api/services/'.$service->id.'/submissions', [
+            'delivery_method' => 'online',
             'form_version_id' => $version->id,
         ])->assertCreated()
             ->assertJsonPath('fields.0.value', null)
             ->assertJsonPath('fields.0.files', []);
 
         $this->post('/api/services/'.$service->id.'/submissions', [
+            'delivery_method' => 'online',
             'form_version_id' => $version->id,
             'files' => [
                 'documents' => [$this->fakePng('one.png')],
@@ -624,12 +638,14 @@ class ServiceSubmissionTest extends ApiTestCase
         $this->actingAs($user);
 
         $this->postJson('/api/services/'.$service->id.'/submissions', [
+            'delivery_method' => 'online',
             'form_version_id' => $version->id,
             'files' => ['documents' => 'not-an-upload'],
         ])->assertUnprocessable()
             ->assertJsonValidationErrors(['files.documents']);
 
         $this->postJson('/api/services/'.$service->id.'/submissions', [
+            'delivery_method' => 'online',
             'form_version_id' => $version->id,
             'files' => ['documents' => ['not-an-upload']],
         ])->assertUnprocessable()
@@ -680,6 +696,7 @@ class ServiceSubmissionTest extends ApiTestCase
 
         $created = $this->actingAs($owner)
             ->post('/api/services/'.$service->id.'/submissions', [
+                'delivery_method' => 'online',
                 'form_version_id' => $version->id,
                 'files' => [
                     'documents' => [$this->fakePng('id.png')],
@@ -709,8 +726,10 @@ class ServiceSubmissionTest extends ApiTestCase
 
         // A file id from another submission must not be reachable by mixing
         // route parameters.
+        $this->actingAs($owner)->postJson('/api/me/tickets/'.$owner->tickets()->firstOrFail()->id.'/cancel')->assertOk();
         $second = $this->actingAs($owner)
             ->post('/api/services/'.$service->id.'/submissions', [
+                'delivery_method' => 'online',
                 'form_version_id' => $version->id,
                 'files' => [
                     'documents' => [$this->fakePng('second.png')],
@@ -749,6 +768,7 @@ class ServiceSubmissionTest extends ApiTestCase
         try {
             $this->actingAs($user)
                 ->post('/api/services/'.$service->id.'/submissions', [
+                    'delivery_method' => 'online',
                     'form_version_id' => $version->id,
                     'files' => [
                         'documents' => [$this->fakePng('id.png')],
@@ -786,6 +806,7 @@ class ServiceSubmissionTest extends ApiTestCase
 
         $created = $this->actingAs($owner)
             ->post('/api/services/'.$service->id.'/submissions', [
+                'delivery_method' => 'online',
                 'form_version_id' => $version->id,
                 'files' => [
                     'documents' => [$this->fakePng('id.png')],
@@ -836,6 +857,7 @@ class ServiceSubmissionTest extends ApiTestCase
 
         $created = $this->actingAs($owner)
             ->post('/api/services/'.$service->id.'/submissions', [
+                'delivery_method' => 'online',
                 'form_version_id' => $version->id,
                 'files' => [
                     'documents' => [$this->fakePng('id.png')],
@@ -883,6 +905,7 @@ class ServiceSubmissionTest extends ApiTestCase
             $version,
             [],
             ['documents' => [$this->fakePng('id.png')]],
+            'online',
         );
         $submissionId = $submission->id;
         $fileId = $submission->files->firstOrFail()->id;
@@ -922,6 +945,7 @@ class ServiceSubmissionTest extends ApiTestCase
 
         $created = $this->actingAs($user)
             ->postJson('/api/services/'.$service->id.'/submissions', [
+                'delivery_method' => 'online',
                 'form_version_id' => $version->id,
                 'answers' => ['age' => '21'],
             ])
@@ -934,8 +958,10 @@ class ServiceSubmissionTest extends ApiTestCase
             'value' => '21',
         ]);
 
+        $this->postJson('/api/me/tickets/'.$created->json('ticket.id').'/cancel')->assertOk();
         $this->actingAs($user)
             ->postJson('/api/services/'.$service->id.'/submissions', [
+                'delivery_method' => 'online',
                 'form_version_id' => $version->id,
                 'answers' => ['age' => '21.5'],
             ])
@@ -978,12 +1004,14 @@ class ServiceSubmissionTest extends ApiTestCase
         $this->actingAs($user);
 
         $this->postJson('/api/services/'.$service->id.'/submissions', [
+            'delivery_method' => 'online',
             'form_version_id' => $version->id,
             'answers' => ['notes' => str_repeat('a', 20001)],
         ])->assertUnprocessable()
             ->assertJsonValidationErrors(['answers.notes']);
 
         $this->postJson('/api/services/'.$service->id.'/submissions', [
+            'delivery_method' => 'online',
             'form_version_id' => $version->id,
             'answers' => [
                 'notes' => str_repeat('a', 20000),
@@ -993,6 +1021,7 @@ class ServiceSubmissionTest extends ApiTestCase
             ->assertJsonValidationErrors(['answers.short']);
 
         $this->postJson('/api/services/'.$service->id.'/submissions', [
+            'delivery_method' => 'online',
             'form_version_id' => $version->id,
             'answers' => [
                 'notes' => str_repeat('a', 20000),
@@ -1025,6 +1054,7 @@ class ServiceSubmissionTest extends ApiTestCase
 
         $this->actingAs($user)
             ->postJson('/api/services/'.$service->id.'/submissions', [
+                'delivery_method' => 'online',
                 'form_version_id' => $version->id,
                 'answers' => ['full_name' => 'Jane Doe'],
             ])
@@ -1038,6 +1068,7 @@ class ServiceSubmissionTest extends ApiTestCase
 
         $this->actingAs($user)
             ->postJson('/api/services/'.$service->id.'/submissions', [
+                'delivery_method' => 'online',
                 'form_version_id' => $version->id,
                 'answers' => ['full_name' => 'Jane Doe'],
             ])
@@ -1060,12 +1091,14 @@ class ServiceSubmissionTest extends ApiTestCase
         $this->actingAs($user);
 
         $this->postJson('/api/services/'.$service->id.'/submissions', [
+            'delivery_method' => 'online',
             'form_version_id' => $version->id,
             'answers' => ['essay' => str_repeat('a', 19999)],
         ])->assertUnprocessable()
             ->assertJsonValidationErrors(['answers.essay']);
 
         $this->postJson('/api/services/'.$service->id.'/submissions', [
+            'delivery_method' => 'online',
             'form_version_id' => $version->id,
             'answers' => ['essay' => str_repeat('a', 20000)],
         ])->assertCreated();
@@ -1088,6 +1121,7 @@ class ServiceSubmissionTest extends ApiTestCase
         $this->actingAs($firstUser)
             ->post('/api/services/'.$service->id.'/submissions', $this->validPayload($service))
             ->assertCreated();
+        $this->postJson('/api/me/tickets/'.$firstUser->tickets()->firstOrFail()->id.'/cancel')->assertOk();
 
         $this->actingAs($firstUser)
             ->post('/api/services/'.$service->id.'/submissions', $this->validPayload($service))
@@ -1148,6 +1182,7 @@ class ServiceSubmissionTest extends ApiTestCase
         $this->actingAs($user);
 
         $this->post('/api/services/'.$service->id.'/submissions', [
+            'delivery_method' => 'online',
             'form_version_id' => $version->id,
             'files' => [
                 'first_documents' => [
@@ -1166,6 +1201,7 @@ class ServiceSubmissionTest extends ApiTestCase
         $this->assertDatabaseCount('service_submission_files', 0);
 
         $this->post('/api/services/'.$service->id.'/submissions', [
+            'delivery_method' => 'online',
             'form_version_id' => $version->id,
             'files' => [
                 'first_documents' => [
@@ -1240,7 +1276,8 @@ class ServiceSubmissionTest extends ApiTestCase
                 $service->fresh(),
                 $version,
                 $oldAnswers,
-                []
+                [],
+                'online',
             );
 
             $this->fail('Expected revalidation against the current form fields to reject stale answers.');
@@ -1306,7 +1343,8 @@ class ServiceSubmissionTest extends ApiTestCase
                 $service->fresh(),
                 $version,
                 [],
-                $oldFiles
+                $oldFiles,
+                'online',
             );
 
             $this->fail('Expected revalidation against the current form fields to reject stale files.');
@@ -1469,6 +1507,7 @@ class ServiceSubmissionTest extends ApiTestCase
                 ->post('/api/services/'.$service->id.'/submissions', $this->validPayload($service))
                 ->assertCreated();
 
+            $this->postJson('/api/me/tickets/'.$user->tickets()->firstOrFail()->id.'/cancel')->assertOk();
             $this->actingAs($user)
                 ->postJson('/api/services/'.$service->id.'/submissions', $this->validPayload($service))
                 ->assertStatus(429)
@@ -1633,6 +1672,7 @@ class ServiceSubmissionTest extends ApiTestCase
                 ->post('/api/services/'.$service->id.'/submissions', $this->validPayload($service))
                 ->assertCreated();
 
+            $this->postJson('/api/me/tickets/'.$user->tickets()->firstOrFail()->id.'/cancel')->assertOk();
             $this->actingAs($user)
                 ->postJson('/api/services/'.$service->id.'/submissions', $this->validPayload($service))
                 ->assertStatus(429)
@@ -1757,6 +1797,7 @@ class ServiceSubmissionTest extends ApiTestCase
     private function validPayload(Service $service): array
     {
         return [
+            'delivery_method' => 'online',
             'form_version_id' => $service->currentFormVersion->id,
             'answers' => [
                 'full_name' => 'Jane Doe',

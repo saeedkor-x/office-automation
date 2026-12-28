@@ -1,37 +1,44 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Models;
 
+use App\Models\Concerns\UsesUtcTimestamps;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Ticket extends Model
 {
-    protected $fillable = [
-        'tracking_code',
-        'user_id',
-        'service_id',
-        'status',
-        'delivery_method',
-        'customer_note',
-        'admin_note',
-        'result_file_path',
-    ];
+    use HasFactory;
+    use UsesUtcTimestamps;
 
-    // این تیکت متعلق به کدام مشتری است؟
-    public function user()
+    protected $casts = ['is_paid' => 'boolean', 'started_at' => 'immutable_datetime', 'closed_at' => 'immutable_datetime', 'waiting_since' => 'immutable_datetime'];
+
+    public function submission(): BelongsTo
     {
-        return $this->belongsTo(User::class);
+        return $this->belongsTo(ServiceSubmission::class, 'submission_id');
     }
 
-    // این تیکت برای کدام خدمت ثبت شده است؟
-    public function service()
+    public function events(): HasMany
     {
-        return $this->belongsTo(Service::class);
+        return $this->hasMany(TicketEvent::class);
     }
 
-    // مدارک و فایل‌های پیوست‌شده توسط مشتری برای این تیکت
-    public function attachments()
+    public function messages(): HasMany
     {
-        return $this->hasMany(TicketAttachment::class);
+        return $this->hasMany(TicketMessage::class);
+    }
+
+    public function corrections(): HasMany
+    {
+        return $this->hasMany(TicketCorrectionRequest::class);
+    }
+
+    public function results(): HasMany
+    {
+        return $this->hasMany(TicketResult::class);
     }
 }

@@ -82,7 +82,8 @@ class ServicesMariaDbIntegrationTest extends MariaDbTestCase
                     $this->fakePng('first.png'),
                     $this->fakePng('second.png'),
                 ],
-            ]
+            ],
+            'online',
         );
         $this->trackSubmission($submission);
 
@@ -142,7 +143,8 @@ class ServicesMariaDbIntegrationTest extends MariaDbTestCase
             $service,
             $version,
             ['full_name' => 'Owner'],
-            ['documents' => [$this->fakePng('owner.png')]]
+            ['documents' => [$this->fakePng('owner.png')]],
+            'online',
         );
         $this->trackSubmission($ownerSubmission);
 
@@ -151,7 +153,8 @@ class ServicesMariaDbIntegrationTest extends MariaDbTestCase
             $service,
             $version,
             ['full_name' => 'Other'],
-            ['documents' => [$this->fakePng('other.png')]]
+            ['documents' => [$this->fakePng('other.png')]],
+            'online',
         );
         $this->trackSubmission($otherSubmission);
 
@@ -228,7 +231,8 @@ class ServicesMariaDbIntegrationTest extends MariaDbTestCase
             $service,
             $versionOne,
             ['full_name' => 'Jane Doe', 'choice' => 'a'],
-            []
+            [],
+            'online',
         );
         $this->trackSubmission($submission);
 
@@ -437,6 +441,7 @@ class ServicesMariaDbIntegrationTest extends MariaDbTestCase
         ]);
         $version = $service->currentFormVersion()->firstOrFail();
 
+        $another = $this->createTestService([$category->id], [$this->fieldDefinition('full_name')]);
         $markerOne = $this->temporaryMarkerPath();
         $markerTwo = $this->temporaryMarkerPath();
         $processOne = null;
@@ -460,6 +465,8 @@ class ServicesMariaDbIntegrationTest extends MariaDbTestCase
                 'answers' => ['full_name' => 'Jane Doe'],
             ];
             $processOne = $this->startWorker($payload, $markerOne);
+            $payload['service_id'] = $another->id;
+            $payload['version_id'] = $another->currentFormVersion->id;
             $processTwo = $this->startWorker($payload, $markerTwo);
 
             $this->waitForWorkerLockWait($processOne, $markerOne);

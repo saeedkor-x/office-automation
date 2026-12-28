@@ -54,6 +54,27 @@ final class ServiceSubmissionValidator
         );
     }
 
+    public function normalizeAnswerValue(ServiceFormField $field, mixed $value): mixed
+    {
+        if ($field->type === ServiceFieldType::Number) {
+            if (is_int($value) || is_float($value)) {
+                return $value;
+            }
+
+            if (is_string($value) && is_numeric($value)) {
+                return $value + 0;
+            }
+
+            return $value;
+        }
+
+        if ($field->type->isMultiValued()) {
+            return array_values(array_map(fn (mixed $item): mixed => $item, (array) $value));
+        }
+
+        return $value;
+    }
+
     /**
      * @param  Collection<int, ServiceFormField>  $fields
      */

@@ -5,13 +5,14 @@ namespace Tests\Feature;
 use App\Models\Category;
 use App\Models\Service;
 use App\Models\Ticket;
-use App\Models\TicketAttachment;
 use App\Models\User;
 use App\Services\ServiceCatalogManager;
+use App\Services\ServiceSubmissionService;
+use App\Services\Tickets\DeliveryOptions;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
-use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Symfony\Component\HttpFoundation\Cookie;
 use Tests\TestCase;
@@ -138,7 +139,7 @@ abstract class ApiTestCase extends TestCase
             $attributes['category_ids'] = [$this->createCategory()->id];
         }
 
-        return app(ServiceCatalogManager::class)->create(
+        $service = app(ServiceCatalogManager::class)->create(
             array_merge([
                 'title' => 'Test Service',
                 'is_active' => true,
@@ -146,6 +147,9 @@ abstract class ApiTestCase extends TestCase
             $fields !== [] ? $fields : [$this->fieldDefinition('full_name')],
             null,
         );
+        app(DeliveryOptions::class)->replace($service, ['online']);
+
+        return $service;
     }
 
     protected function createTicketWithAttachment(
@@ -153,18 +157,17 @@ abstract class ApiTestCase extends TestCase
         string $resultPath = 'tickets/result.pdf',
         string $attachmentPath = 'tickets/upload.pdf',
     ): Ticket {
-        $ticket = Ticket::create([
-            'tracking_code' => 'TRK-'.Str::upper(Str::random(12)),
-            'user_id' => $user->getKey(),
-            'service_id' => $this->createService()->getKey(),
-            'result_file_path' => $resultPath,
-        ]);
-
-        TicketAttachment::create([
-            'ticket_id' => $ticket->getKey(),
-            'title' => 'Test Attachment',
-            'file_path' => $attachmentPath,
-        ]);
+        $service = $this->createServiceWithForm();
+        $submission = app(ServiceSubmissionService::class)->submit($user, $service, $service->currentFormVersion, ['full_name' => 'Test'], [], 'online');
+        $ticket = $submission->ticket;
+        $ticket->is_paid = true;
+        $ticket->save();
+        $admin = User::where('role', 'admin')->first() ?? $this->createAdmin();
+        $result = DB::table('ticket_results')->insertGetId(['ticket_id' => $ticket->id, 'published_by' => $admin->id, 'version_number' => 1, 'created_at' => now()]);
+        $message = DB::table('ticket_messages')->insertGetId(['ticket_id' => $ticket->id, 'sender_id' => $admin->id, 'body' => 'Test', 'created_at' => now(), 'updated_at' => now()]);
+        foreach ([['result_id', $result, $resultPath], ['message_id', $message, $attachmentPath]] as [$parent,$id,$path]) {
+            DB::table('ticket_files')->insert([$parent => $id, 'disk' => 'local', 'path' => $path, 'original_name' => basename($path), 'mime_type' => 'application/pdf', 'size_bytes' => 6, 'created_at' => now()]);
+        }
 
         return $ticket;
     }

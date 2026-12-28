@@ -4,24 +4,25 @@ declare(strict_types=1);
 
 namespace App\Services;
 
-use App\Enums\ServiceFieldType;
-use App\Exceptions\ServiceSubmissionWeeklyLimitException;
+use App\Actions\Tickets\Lifecycle\CreateTicketAction;
+use App\Exceptions\Tickets\TicketConflict;
+use App\Jobs\DeletePrivateFiles;
 use App\Models\Service;
-use App\Models\ServiceFormField;
 use App\Models\ServiceFormVersion;
 use App\Models\ServiceSubmission;
 use App\Models\User;
+use App\Queries\Tickets\SubmissionReplay;
+use App\Services\Tickets\DeliveryOptions;
+use App\Services\Tickets\RequestFingerprint;
+use App\Services\Tickets\TicketEligibility;
+use App\Services\Tickets\WeeklyQuota;
 use App\Support\ServiceSubmissionValidator;
-use Carbon\CarbonImmutable;
-use Carbon\CarbonInterface;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator as ValidatorFacade;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use RuntimeException;
-use Throwable;
 
 /**
  * Persists a validated submission and its private files.
@@ -52,195 +53,167 @@ final class ServiceSubmissionService
         ServiceFormVersion $version,
         array $answers,
         array $files,
+        string $deliveryMethod,
+        ?string $clientKey = null,
+        array $rawFiles = [],
     ): ServiceSubmission {
         $storedPaths = [];
+        $metadata = $clientKey === null ? [] : [
+            'key_hash' => hash('sha256', $clientKey),
+            'fingerprint' => RequestFingerprint::make([
+                $version->id, $deliveryMethod, $answers, RequestFingerprint::fileGroups($files), $rawFiles,
+            ]),
+        ];
 
-        try {
-            $submission = DB::transaction(function () use (
-                $user,
-                $service,
-                $version,
-                $answers,
-                $files,
-                &$storedPaths,
-            ): ServiceSubmission {
-                // Serialize submission creation per user. This lock is always
-                // acquired before the service/version/field/category locks so
-                // concurrent requests for one user cannot both pass the count.
-                $lockedUser = User::query()
-                    ->whereKey($user->getKey())
-                    ->lockForUpdate()
-                    ->firstOrFail();
+        $submission = DB::transaction(function () use (
+            $user,
+            $service,
+            $version,
+            $answers,
+            $files,
+            $deliveryMethod, $metadata, $rawFiles, &$storedPaths,
+        ): ServiceSubmission {
+            DB::afterRollBack(function () use (&$storedPaths) {
+                DeletePrivateFiles::attempt($storedPaths);
+                $storedPaths = [];
+            });
+            // Serialize submission creation per user. This lock is always
+            // acquired before the service/version/field/category locks so
+            // concurrent requests for one user cannot both pass the count.
+            $lockedUser = User::query()
+                ->whereKey($user->getKey())
+                ->lockForUpdate()
+                ->firstOrFail();
 
-                $lockedService = Service::query()
-                    ->whereKey($service->getKey())
-                    ->lockForUpdate()
-                    ->firstOrFail();
-
-                if (! $lockedService->is_active || $lockedService->trashed()) {
-                    abort(404);
-                }
-
-                // Lock the current version and its fields in the same
-                // service-first order used by ServiceFormManager. Locking
-                // reads also guarantee we see the latest committed definitions
-                // after waiting for a concurrent form edit.
-                $currentVersion = ServiceFormVersion::query()
-                    ->where('service_id', $lockedService->getKey())
-                    ->orderByDesc('version_number')
-                    ->lockForUpdate()
-                    ->first();
-
-                $lockedFields = $currentVersion === null
-                    ? collect()
-                    : $currentVersion->fields()->lockForUpdate()->get();
-
-                if (! $this->lockedActiveCategoryExists($lockedService)) {
-                    abort(404);
-                }
-
-                if ($currentVersion === null || $currentVersion->id !== $version->id) {
-                    throw ValidationException::withMessages([
-                        'form_version_id' => 'The form has changed. Reload the form and submit again.',
-                    ]);
-                }
-
-                $resubmittedValidator = ValidatorFacade::make([], []);
-                $validatedFiles = $this->submissionValidator->validate(
-                    $lockedFields,
-                    $answers,
-                    [],
-                    $files,
-                    $resubmittedValidator
-                );
-
-                if ($resubmittedValidator->errors()->isNotEmpty()) {
-                    throw ValidationException::withMessages(
-                        $resubmittedValidator->errors()->toArray()
-                    );
-                }
-
-                $this->ensureWeeklyQuotaAvailable($lockedUser);
-
-                $submission = ServiceSubmission::create([
-                    'service_id' => $lockedService->id,
-                    'user_id' => $user->id,
-                    'form_version_id' => $currentVersion->id,
-                ]);
-
-                foreach ($lockedFields as $field) {
-                    if ($field->type->isFile()) {
-                        $fieldFiles = $validatedFiles[$field->key] ?? [];
-
-                        if ($fieldFiles === []) {
-                            continue;
-                        }
-
-                        $submission->answers()->create([
-                            'field_id' => $field->id,
-                            'value' => null,
-                        ]);
-
-                        foreach ($fieldFiles as $file) {
-                            $path = $file->store(
-                                self::FILE_DIRECTORY.'/'.$lockedService->id,
-                                self::FILE_DISK
-                            );
-
-                            if ($path === false) {
-                                throw new RuntimeException('Unable to store the submitted file.');
-                            }
-
-                            $storedPaths[] = $path;
-
-                            $submission->files()->create([
-                                'field_id' => $field->id,
-                                'disk' => self::FILE_DISK,
-                                'path' => $path,
-                                'original_name' => basename($file->getClientOriginalName()),
-                                'mime_type' => $file->getMimeType(),
-                                'size_bytes' => $file->getSize(),
-                            ]);
-                        }
-
-                        continue;
+            abort_unless($lockedUser->isActive() && ! $lockedUser->isAdmin(), 403);
+            if ($metadata !== []) {
+                $event = app(SubmissionReplay::class)->find($user->id, $service->id, $metadata['key_hash']);
+                if ($event) {
+                    if ($event->details['fingerprint'] !== $metadata['fingerprint']) {
+                        throw new TicketConflict('IDEMPOTENCY_CONFLICT', 'کلید قبلاً با ورودی دیگری ثبت شده است.');
                     }
 
-                    if (! array_key_exists($field->key, $answers)) {
+                    return $event->ticket->submission;
+                }
+            }
+            $lockedService = Service::query()
+                ->whereKey($service->getKey())
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if (! $lockedService->is_active || $lockedService->trashed()) {
+                abort(404);
+            }
+
+            // Lock the current version and its fields in the same
+            // service-first order used by ServiceFormManager. Locking
+            // reads also guarantee we see the latest committed definitions
+            // after waiting for a concurrent form edit.
+            $currentVersion = ServiceFormVersion::query()
+                ->where('service_id', $lockedService->getKey())
+                ->orderByDesc('version_number')
+                ->lockForUpdate()
+                ->first();
+
+            $lockedFields = $currentVersion === null
+                ? collect()
+                : $currentVersion->fields()->lockForUpdate()->get();
+
+            if (! $this->lockedActiveCategoryExists($lockedService)) {
+                abort(404);
+            }
+
+            if ($currentVersion === null || $currentVersion->id !== $version->id) {
+                throw ValidationException::withMessages([
+                    'form_version_id' => 'The form has changed. Reload the form and submit again.',
+                ]);
+            }
+
+            $resubmittedValidator = ValidatorFacade::make([], []);
+            $validatedFiles = $this->submissionValidator->validate(
+                $lockedFields,
+                $answers,
+                $rawFiles,
+                $files,
+                $resubmittedValidator
+            );
+
+            if ($resubmittedValidator->errors()->isNotEmpty()) {
+                throw ValidationException::withMessages(
+                    $resubmittedValidator->errors()->toArray()
+                );
+            }
+
+            app(DeliveryOptions::class)->requireEnabled($service->id, $deliveryMethod);
+            TicketEligibility::ensureAvailable($user->id, $service->id);
+            $quota = app(WeeklyQuota::class);
+            if (! $quota->available($user->id)) {
+                $quota->exhausted();
+            }
+
+            $submission = ServiceSubmission::create([
+                'service_id' => $lockedService->id,
+                'user_id' => $user->id,
+                'form_version_id' => $currentVersion->id,
+            ]);
+
+            foreach ($lockedFields as $field) {
+                if ($field->type->isFile()) {
+                    $fieldFiles = $validatedFiles[$field->key] ?? [];
+
+                    if ($fieldFiles === []) {
                         continue;
                     }
 
                     $submission->answers()->create([
                         'field_id' => $field->id,
-                        'value' => $this->normalizeAnswerValue($field, $answers[$field->key]),
+                        'value' => null,
                     ]);
+
+                    foreach ($fieldFiles as $file) {
+                        $directory = self::FILE_DIRECTORY.'/'.$lockedService->id;
+                        $name = (string) Str::uuid().'.'.$file->extension();
+                        $path = $directory.'/'.$name;
+                        $storedPaths[] = $path;
+                        if ($file->storeAs($directory, $name, self::FILE_DISK) !== $path) {
+                            throw new RuntimeException('Unable to store the submitted file.');
+                        }
+
+                        $submission->files()->create([
+                            'field_id' => $field->id,
+                            'disk' => self::FILE_DISK,
+                            'path' => $path,
+                            'original_name' => basename($file->getClientOriginalName()),
+                            'mime_type' => $file->getMimeType(),
+                            'size_bytes' => $file->getSize(),
+                        ]);
+                    }
+
+                    continue;
                 }
 
-                return $submission;
-            });
-        } catch (Throwable $exception) {
-            // File storage is not part of the database transaction.
-            $this->deleteStoredFiles($storedPaths);
+                if (! array_key_exists($field->key, $answers)) {
+                    continue;
+                }
 
-            throw $exception;
-        }
+                $submission->answers()->create([
+                    'field_id' => $field->id,
+                    'value' => $this->submissionValidator->normalizeAnswerValue($field, $answers[$field->key]),
+                ]);
+            }
+
+            app(CreateTicketAction::class)->execute($submission, $lockedUser, $deliveryMethod, $metadata);
+
+            return $submission;
+        });
 
         return $submission->load([
             'service',
             'user',
             'formVersion.fields',
             'answers.field',
-            'files.field',
+            'files.field', 'ticket',
         ]);
-    }
-
-    /**
-     * The caller must already hold the user's row lock and be inside the
-     * submission transaction. Counting against the table directly also keeps
-     * hidden/soft-deleted rows in the quota if the model gains soft deletes.
-     */
-    private function ensureWeeklyQuotaAvailable(User $lockedUser): void
-    {
-        $limit = max(
-            1,
-            (int) config('service_submissions.weekly_limit', 30)
-        );
-        $timezone = (string) config('app.timezone', 'UTC');
-        $weekStart = CarbonImmutable::now($timezone)
-            ->startOfWeek(CarbonInterface::MONDAY)
-            ->startOfDay();
-        $weekEnd = $weekStart->addWeek();
-
-        $currentWeekCount = DB::table('service_submissions')
-            ->where('user_id', $lockedUser->getKey())
-            ->where('created_at', '>=', $weekStart->format('Y-m-d H:i:s'))
-            ->where('created_at', '<', $weekEnd->format('Y-m-d H:i:s'))
-            ->count();
-
-        if ($currentWeekCount >= $limit) {
-            throw new ServiceSubmissionWeeklyLimitException($limit);
-        }
-    }
-
-    private function normalizeAnswerValue(ServiceFormField $field, mixed $value): mixed
-    {
-        if ($field->type === ServiceFieldType::Number) {
-            if (is_int($value) || is_float($value)) {
-                return $value;
-            }
-
-            if (is_string($value) && is_numeric($value)) {
-                return $value + 0;
-            }
-
-            return $value;
-        }
-
-        if ($field->type->isMultiValued()) {
-            return array_values(array_map(fn (mixed $item): mixed => $item, (array) $value));
-        }
-
-        return $value;
     }
 
     /**
@@ -257,30 +230,5 @@ final class ServiceSubmissionService
             ->get(['categories.id', 'categories.is_active']);
 
         return $categories->contains(fn (object $category): bool => (bool) $category->is_active);
-    }
-
-    /**
-     * @param  list<string>  $storedPaths
-     */
-    private function deleteStoredFiles(array $storedPaths): void
-    {
-        if ($storedPaths === []) {
-            return;
-        }
-
-        try {
-            $deleted = Storage::disk(self::FILE_DISK)->delete($storedPaths);
-        } catch (Throwable $exception) {
-            report($exception);
-
-            return;
-        }
-
-        if (! $deleted) {
-            Log::warning('Unable to delete stored submission files after a failed submission.', [
-                'disk' => self::FILE_DISK,
-                'file_count' => count($storedPaths),
-            ]);
-        }
     }
 }

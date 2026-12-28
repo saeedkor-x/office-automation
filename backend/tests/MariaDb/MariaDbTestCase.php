@@ -9,6 +9,7 @@ use App\Models\Service;
 use App\Models\ServiceSubmission;
 use App\Models\User;
 use App\Services\ServiceCatalogManager;
+use App\Services\Tickets\DeliveryOptions;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -129,6 +130,7 @@ abstract class MariaDbTestCase extends TestCase
             null
         );
 
+        app(DeliveryOptions::class)->replace($service, ['online']);
         $this->trackService($service);
 
         return $service;

@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Enums\UserRole;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasManyThrough;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 
@@ -47,9 +48,9 @@ class User extends Authenticatable
         });
     }
 
-    public function tickets(): HasMany
+    public function tickets(): HasManyThrough
     {
-        return $this->hasMany(Ticket::class);
+        return $this->hasManyThrough(Ticket::class, ServiceSubmission::class, 'user_id', 'submission_id');
     }
 
     public function serviceSubmissions(): HasMany
