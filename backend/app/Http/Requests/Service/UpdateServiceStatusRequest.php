@@ -20,3 +20,4 @@ final class UpdateServiceStatusRequest extends FormRequest
         ];
     }
 }
+    
