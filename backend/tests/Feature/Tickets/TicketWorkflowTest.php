@@ -154,46 +154,52 @@ class TicketWorkflowTest extends ApiTestCase
 
     public function test_correction_round_replay_deadline_grant_and_revision_specific_review(): void
     {
-        config(['service_submissions.weekly_limit' => 2]);
-        $owner = $this->createUser();
-        $admin = $this->createAdmin();
-        $service = $this->createServiceWithForm([], [$this->fieldDefinition('name'), $this->fieldDefinition('city')]);
-        $version = $service->currentFormVersion;
-        $fields = $version->fields->keyBy('key');
-        $id = $this->actingAs($owner)->postJson("/api/services/$service->id/submissions", ['form_version_id' => $version->id, 'delivery_method' => 'online', 'answers' => ['name' => 'First', 'city' => 'City']])->assertCreated()->json('ticket.id');
-        $manage = "/api/admin/tickets/$id";
-        $me = "/api/me/tickets/$id";
-        $this->actingAs($admin)->postJson($manage.'/transitions', ['action' => 'start_review'])->assertOk();
-        $request = $this->postJson($manage.'/corrections', ['instructions' => 'Update fields', 'items' => [['field_id' => $fields['name']->id, 'reason' => 'Spelling'], ['field_id' => $fields['city']->id, 'reason' => 'Address']]])->assertCreated()->json('data.id');
-        $this->postJson($manage.'/results', ['body' => 'Early'])->assertConflict();
-        $items = TicketCorrectionRequest::findOrFail($request)->items->keyBy('field_id');
-        $name = $items[$fields['name']->id]->id;
-        $city = $items[$fields['city']->id]->id;
-        $roundUrl = $me."/corrections/$request/rounds";
-        $adminUrl = $manage."/corrections/$request";
-        $data = ['client_key' => 'r1', 'items' => [['item_id' => $name], ['item_id' => $city]], 'answers' => ['name' => 'Correct', 'city' => 'Different']];
-        $round = $this->actingAs($owner)->postJson($roundUrl, $data)->assertCreated()->json('data.id');
-        $this->postJson($roundUrl, $data)->assertCreated()->assertJsonPath('data.id', $round);
-        $changed = $data;
-        $changed['answers']['name'] = 'Other';
-        $this->postJson($roundUrl, $changed)->assertConflict();
-        $values = TicketCorrectionValue::where('round_id', $round)->get()->keyBy('item_id');
-        $review = $adminUrl."/rounds/$round/values/";
-        $this->actingAs($admin)->patchJson($review.$values[$name]->id, ['decision' => 'accepted'])->assertOk();
-        $this->patchJson($review.$values[$name]->id, ['decision' => 'accepted'])->assertConflict();
-        $this->patchJson($review.$values[$city]->id, ['decision' => 'rejected', 'feedback' => 'Please retry'])->assertOk();
-        $grant = $this->postJson($adminUrl.'/grants')->assertCreated()->json('data.id');
-        $this->travel(25)->hours();
-        $next = ['client_key' => 'r2', 'items' => [['item_id' => $city, 'expected_value_id' => $values[$city]->id]], 'answers' => ['city' => 'Final']];
-        $this->actingAs($owner)->postJson($roundUrl, $next + ['grant_id' => $grant])->assertConflict();
-        $this->postJson($roundUrl, $data)->assertCreated();
-        $this->actingAs($admin)->patchJson($adminUrl.'/deadline', ['due_at' => now()->addDay()->toIso8601String()])->assertOk();
-        $this->actingAs($owner)->postJson($roundUrl, $next)->assertStatus(429);
-        $r2 = $this->postJson($roundUrl, $next + ['grant_id' => $grant])->assertCreated()->json('data.id');
-        $value = TicketCorrectionValue::where('round_id', $r2)->sole();
-        $this->actingAs($admin)->patchJson($adminUrl."/rounds/$r2/values/$value->id", ['decision' => 'accepted'])->assertOk();
-        $this->assertNotNull(TicketCorrectionRequest::find($request)->ended_at);
-        $this->getJson($manage)->assertOk()->assertJsonCount(2, 'data.approved_corrections')->assertJsonPath('data.original.fields.0.value', 'First');
-        $this->postJson($manage.'/results', ['body' => 'Final result'])->assertCreated();
+        $this->travelTo(CarbonImmutable::parse('2027-01-05 10:00:00', config('app.timezone')));
+        try {
+            config(['service_submissions.weekly_limit' => 2]);
+            $owner = $this->createUser();
+            $admin = $this->createAdmin();
+            $service = $this->createServiceWithForm([], [$this->fieldDefinition('name'), $this->fieldDefinition('city')]);
+            $version = $service->currentFormVersion;
+            $fields = $version->fields->keyBy('key');
+            $id = $this->actingAs($owner)->postJson("/api/services/$service->id/submissions", ['form_version_id' => $version->id, 'delivery_method' => 'online', 'answers' => ['name' => 'First', 'city' => 'City']])->assertCreated()->json('ticket.id');
+            $manage = "/api/admin/tickets/$id";
+            $me = "/api/me/tickets/$id";
+            $this->actingAs($admin)->postJson($manage.'/transitions', ['action' => 'start_review'])->assertOk();
+            $request = $this->postJson($manage.'/corrections', ['instructions' => 'Update fields', 'items' => [['field_id' => $fields['name']->id, 'reason' => 'Spelling'], ['field_id' => $fields['city']->id, 'reason' => 'Address']]])->assertCreated()->json('data.id');
+            $this->postJson($manage.'/results', ['body' => 'Early'])->assertConflict();
+            $items = TicketCorrectionRequest::findOrFail($request)->items->keyBy('field_id');
+            $name = $items[$fields['name']->id]->id;
+            $city = $items[$fields['city']->id]->id;
+            $roundUrl = $me."/corrections/$request/rounds";
+            $adminUrl = $manage."/corrections/$request";
+            $data = ['client_key' => 'r1', 'items' => [['item_id' => $name], ['item_id' => $city]], 'answers' => ['name' => 'Correct', 'city' => 'Different']];
+            $round = $this->actingAs($owner)->postJson($roundUrl, $data)->assertCreated()->json('data.id');
+            $this->postJson($roundUrl, $data)->assertCreated()->assertJsonPath('data.id', $round);
+            $changed = $data;
+            $changed['answers']['name'] = 'Other';
+            $this->postJson($roundUrl, $changed)->assertConflict();
+            $values = TicketCorrectionValue::where('round_id', $round)->get()->keyBy('item_id');
+            $review = $adminUrl."/rounds/$round/values/";
+            $this->actingAs($admin)->patchJson($review.$values[$name]->id, ['decision' => 'accepted'])->assertOk();
+            $this->patchJson($review.$values[$name]->id, ['decision' => 'accepted'])->assertConflict();
+            $this->patchJson($review.$values[$city]->id, ['decision' => 'rejected', 'feedback' => 'Please retry'])->assertOk();
+            $grant = $this->postJson($adminUrl.'/grants')->assertCreated()->json('data.id');
+            $this->travel(25)->hours();
+            $next = ['client_key' => 'r2', 'items' => [['item_id' => $city, 'expected_value_id' => $values[$city]->id]], 'answers' => ['city' => 'Final']];
+            $this->actingAs($owner)->postJson($roundUrl, $next + ['grant_id' => $grant])->assertConflict()->assertJsonPath('code', 'CORRECTION_ENDED_OR_OVERDUE');
+            $this->postJson($roundUrl, $data)->assertCreated();
+            $this->actingAs($admin)->patchJson($adminUrl.'/deadline', ['due_at' => now()->addDay()->toIso8601String()])->assertOk();
+            $this->actingAs($owner)->postJson($roundUrl, $next)->assertStatus(429);
+            $r2 = $this->postJson($roundUrl, $next + ['grant_id' => $grant])->assertCreated()->json('data.id');
+            $value = TicketCorrectionValue::where('round_id', $r2)->sole();
+            $this->actingAs($admin)->patchJson($adminUrl."/rounds/$r2/values/$value->id", ['decision' => 'accepted'])->assertOk();
+            $this->assertNotNull(TicketCorrectionRequest::find($request)->ended_at);
+            $this->getJson($manage)->assertOk()->assertJsonCount(2, 'data.approved_corrections')->assertJsonPath('data.original.fields.0.value', 'First');
+            $this->postJson($manage.'/results', ['body' => 'Final result'])->assertCreated();
+            $this->assertDatabaseHas('ticket_correction_rounds', ['id' => $r2, 'grant_id' => $grant]);
+        } finally {
+            $this->travelBack();
+        }
     }
 }

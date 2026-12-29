@@ -45,14 +45,18 @@ final class CommunicationController
         return ['data' => ['marked_read' => $count]];
     }
 
-    public function results(Request $request, Ticket $ticket): array
+    public function results(Request $request, Ticket $ticket): mixed
     {
-        $q = $ticket->results()->with('files:id,result_id,original_name,mime_type,size_bytes')->orderByDesc('version_number');
+        $input = $request->validate(['per_page' => 'sometimes|integer|min:1|max:50']);
+        $query = $ticket->results()->select('id', 'version_number', 'created_at', 'body')->with('files:id,result_id,original_name,mime_type,size_bytes')->orderByDesc('version_number');
+        $present = fn ($result) => $result->only('id', 'version_number', 'created_at', 'body') + ['files' => TicketFileResource::collection($result->files)];
         if (! $request->user()->isAdmin()) {
-            $q->limit(1);
+            $query->limit(1);
+        } elseif (isset($input['per_page'])) {
+            return $query->paginate($input['per_page'])->appends($input)->through($present);
         }
 
-        return ['data' => $q->get()->map(fn ($result) => $result->only('id', 'version_number', 'created_at', 'body') + ['files' => TicketFileResource::collection($result->files)])];
+        return ['data' => $query->get()->map($present)];
     }
 
     public function publish(TicketContentRequest $request, Ticket $ticket, TicketMutation $mutation, PublishTicketResultAction $action): mixed

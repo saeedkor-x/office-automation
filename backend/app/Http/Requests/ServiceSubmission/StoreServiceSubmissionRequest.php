@@ -58,7 +58,7 @@ final class StoreServiceSubmissionRequest extends FormRequest
             if ($key !== null && ! preg_match('/^[!-~]{1,64}$/D', $key)) {
                 $validator->errors()->add('Idempotency-Key', 'کلید نامعتبر است.');
             }
-            if ($validator->errors()->has('form_version_id')) {
+            if ($validator->errors()->hasAny(['form_version_id', 'files', 'answers', 'Idempotency-Key'])) {
                 return;
             }
 

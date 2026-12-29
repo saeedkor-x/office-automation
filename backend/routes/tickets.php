@@ -32,6 +32,7 @@ Route::middleware([TicketErrorResponse::class, 'auth:sanctum', 'active'])->group
                 Route::patch('messages/read', [CommunicationController::class, 'read']);
                 Route::get('results', [CommunicationController::class, 'results']);
                 Route::get('files/{file}', [CommunicationController::class, 'download'])->whereNumber('file');
+                Route::get('corrections/{correction}/rounds', [CorrectionController::class, 'rounds']);
                 Route::get('corrections', [CorrectionController::class, 'index']);
                 if ($admin) {
                     Route::post('results', [CommunicationController::class, 'publish']);

@@ -23,6 +23,14 @@ final class TransitionTicketAction
         if ($command === 'cancel' && ! $actor->isAdmin() && $ticket->started_at !== null) {
             throw new TicketConflict('ALREADY_STARTED');
         }
+        if ($from === 'closed' && $ticket->delivery_method === 'online' && (
+            ($command === 'confirm_online' && ! $actor->isAdmin() && $ticket->closure_kind === 'admin_manual')
+            || ($command === 'close_manually' && $actor->isAdmin() && $ticket->closure_kind === 'customer_confirmed')
+        )) {
+            throw new TicketConflict('INVALID_TRANSITION', context: [
+                'status' => $from, 'closure_kind' => $ticket->closure_kind, 'current_version' => (int) $ticket->results()->max('version_number'),
+            ]);
+        }
         $target = app(TicketStateMachine::class)->target($from, $command, $actor->isAdmin());
         if ((in_array($command, ['close_manually', 'reject', 'reopen'], true) || ($command === 'cancel' && $actor->isAdmin())) && trim((string) $reason) === '') {
             throw ValidationException::withMessages(['reason' => 'دلیل الزامی است.']);

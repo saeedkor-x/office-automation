@@ -4,15 +4,20 @@ declare(strict_types=1);
 
 namespace Tests\MariaDb;
 
+use App\Jobs\CleanDeletedAccountFiles;
 use App\Jobs\DeletePrivateFiles;
 use App\Models\Ticket;
 use App\Models\User;
 use App\Services\ServiceSubmissionService;
 use App\Services\Tickets\DeliveryOptions;
 use App\Services\UserAccountDeleter;
+use Illuminate\Queue\DatabaseQueue;
+use Illuminate\Queue\Events\JobQueued;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Storage;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Concerns\ChecksDistinctGrantUse;
 
 class TicketConcurrencyTest extends MariaDbTestCase
 {
@@ -83,9 +88,11 @@ class TicketConcurrencyTest extends MariaDbTestCase
         try {
             app(UserAccountDeleter::class)->delete($owner);
             $disk->assertExists($path);
+            $this->assertDatabaseHas('jobs', ['queue' => 'ticket-file-cleanup']);
         } finally {
             DB::rollBack();
         }
+        $this->assertDatabaseMissing('jobs', ['queue' => 'ticket-file-cleanup']);
         $this->assertNotNull(User::find($owner->id));
         $disk->assertExists($path);
         DB::transaction(function () use ($owner, $disk, $path) {
@@ -95,6 +102,62 @@ class TicketConcurrencyTest extends MariaDbTestCase
         $disk->assertMissing($path);
         (new DeletePrivateFiles([$path]))->handle();
         $this->assertNull(User::find($owner->id));
+    }
+
+    public function test_encrypted_cleanup_survives_a_missed_post_commit_callback(): void
+    {
+        $owner = $this->owner = $this->createTestUser();
+        $admin = $this->createTestUser(['role' => 'admin']);
+        $service = $this->createTestService([$this->createTestCategory()->id], [$this->fieldDefinition('name')]);
+        $ticket = app(ServiceSubmissionService::class)->submit($owner, $service, $service->currentFormVersion, ['name' => 'Example'], [], 'online')->ticket;
+        $ticket->is_paid = true;
+        $ticket->save();
+        $this->actingAs($admin)->post("/api/admin/tickets/$ticket->id/messages", ['images' => [$this->fakePng()]])->assertCreated();
+        $path = $ticket->messages()->sole()->files()->sole()->path;
+        $disk = Storage::disk('local');
+        // Insert an interruption ahead of the optional fast cleanup callback
+        // in the same transaction record. Laravel has committed before it runs.
+        Event::listen(JobQueued::class, function ($event) {
+            if ($event->job instanceof CleanDeletedAccountFiles) {
+                DB::afterCommit(fn () => throw new \LogicException('interrupted after commit'));
+            }
+        });
+        config(['queue.default' => 'sync', 'queue.connections.database.connection' => 'unused-other-connection']);
+        $connection = DB::connection();
+        config(['database.connections.cleanup_observer' => $connection->getConfig()]);
+        $observer = DB::connection('cleanup_observer');
+        $this->assertSame($connection->getDatabaseName(), $observer->selectOne('SELECT DATABASE() db')->db);
+        DB::beginTransaction();
+        try {
+            app(UserAccountDeleter::class)->delete($owner);
+            $record = $connection->table('jobs')->where('queue', 'ticket-file-cleanup')->sole();
+            $this->assertFalse($observer->table('jobs')->where('id', $record->id)->exists());
+            $payload = json_decode($record->payload, true, flags: JSON_THROW_ON_ERROR);
+            $this->assertStringNotContainsString(basename($path), $record->payload);
+            $this->assertInstanceOf(CleanDeletedAccountFiles::class, unserialize(decrypt($payload['data']['command'])));
+            DB::commit();
+            $this->fail('Expected simulated interruption');
+        } catch (\LogicException $e) {
+            $this->assertSame('interrupted after commit', $e->getMessage());
+        } finally {
+            if (DB::transactionLevel()) {
+                DB::rollBack();
+            }
+        }
+        $this->assertNull(User::find($owner->id));
+        $disk->assertExists($path);
+        $this->assertTrue($observer->table('jobs')->where('id', $record->id)->exists());
+        // Consume just this isolated SQL queue, without starting a worker.
+        $queue = new DatabaseQueue($connection, 'jobs', 'ticket-file-cleanup');
+        $queue->setContainer(app());
+        $queue->setConnectionName('database');
+        $job = $queue->pop();
+        $this->assertNotNull($job);
+        $job->fire();
+        $disk->assertMissing($path);
+        $this->assertNull($queue->pop());
+        unserialize(decrypt($payload['data']['command']))->handle();
+        $disk->assertMissing($path);
     }
 
     public function test_keyed_registration_replays_after_service_archival_on_mariadb(): void
@@ -112,6 +175,16 @@ class TicketConcurrencyTest extends MariaDbTestCase
         $this->postJson($url, $payload, ['Idempotency-Key' => 'unknown'])->assertNotFound();
         $this->assertSame(1, $owner->serviceSubmissions()->count());
         $this->assertSame(1, Ticket::findOrFail($id)->events()->count());
+    }
+
+    use ChecksDistinctGrantUse;
+
+    public function test_concurrent_rounds_for_distinct_items_cannot_share_a_grant(): void
+    {
+        $owner = $this->owner = $this->createTestUser();
+        $admin = $this->createTestUser(['role' => 'admin']);
+        $service = $this->createTestService([$this->createTestCategory()->id], [$this->fieldDefinition('name'), $this->fieldDefinition('city')]);
+        $this->checkDistinctGrant($owner, $admin, $service, $this->race(...));
     }
 
     public static function races(): array
@@ -207,10 +280,15 @@ class TicketConcurrencyTest extends MariaDbTestCase
         $this->postJson($manage.'/results', ['body' => 'One'])->assertCreated();
         $confirm = $customer('/confirm-delivery', ['expected_version' => 1]);
         if ($case === 'manual_confirm') {
-            [$a,$b] = $this->race($owner, $manager('/close-manually', ['reason' => 'Delivered', 'expected_version' => 1]), $confirm);
+            [$a,$b] = $this->race($owner, $manager('/close-manually', ['reason' => 'Synthetic private handover note', 'expected_version' => 1]), $confirm);
             $this->assertSame([200, 409], $this->statuses($a, $b));
             $ticket = Ticket::findOrFail($id);
             $this->assertSame($a['status'] === 200 ? 'admin_manual' : 'customer_confirmed', $ticket->closure_kind);
+            $loser = $a['status'] === 409 ? $a : $b;
+            $this->assertSame('INVALID_TRANSITION', $loser['code']);
+            $this->assertSame(['status' => $ticket->status, 'closure_kind' => $ticket->closure_kind, 'current_version' => 1], $loser['closure']);
+            $this->assertSame(0, $loser['extra_fields']);
+            $this->assertFalse($loser['contains_private_reason']);
             $this->assertSame(1, $ticket->events()->where('to_status', 'closed')->count());
         } else {
             [$a,$b] = $this->race($owner, $manager('/results', ['body' => 'Two']), $confirm);

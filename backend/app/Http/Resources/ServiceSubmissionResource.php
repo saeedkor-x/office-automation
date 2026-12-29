@@ -5,11 +5,23 @@ declare(strict_types=1);
 namespace App\Http\Resources;
 
 use App\Enums\ServiceFieldType;
+use App\Models\ServiceSubmission;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
+use Illuminate\Support\Arr;
 
 final class ServiceSubmissionResource extends JsonResource
 {
+    private bool $includeHistoricalRules = false;
+
+    public static function forTicket(ServiceSubmission $submission): self
+    {
+        $resource = new self($submission);
+        $resource->includeHistoricalRules = true;
+
+        return $resource;
+    }
+
     public function toArray(Request $request): array
     {
         $answersByField = $this->answers->keyBy('field_id');
@@ -38,6 +50,10 @@ final class ServiceSubmissionResource extends JsonResource
                     : collect();
 
                 return [
+                    ...($this->includeHistoricalRules ? [
+                        'field_id' => $field->id,
+                        'validation' => Arr::only($field->validation ?? [], ['min_length', 'max_length', 'min', 'max', 'min_selections', 'max_selections', 'allowed_mimes', 'min_files', 'max_files', 'max_size_mb']),
+                    ] : []),
                     'key' => $field->key,
                     'label' => $field->label,
                     'type' => $field->type->value,

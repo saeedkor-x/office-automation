@@ -46,7 +46,7 @@ final class TicketController
                 'files' => TicketFileResource::collection($value->files),
             ])->values();
 
-        return ['data' => $resource->resolve($request) + ['original' => new ServiceSubmissionResource($ticket->submission), 'approved_corrections' => $approved,
+        return ['data' => $resource->resolve($request) + ['original' => ServiceSubmissionResource::forTicket($ticket->submission), 'approved_corrections' => $approved,
             'rejection_reason' => $ticket->status === 'rejected' ? $ticket->events()->where('kind', 'reject')->where('visibility', 'public')->latest('id')->value('reason') : null]];
     }
 

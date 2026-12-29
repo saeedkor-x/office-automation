@@ -35,6 +35,6 @@ final class TicketQueue
             $q->orderByRaw('case when waiting_since is null then 1 else 0 end')->orderBy('waiting_since');
         }
 
-        return [$q->orderByDesc('tickets.id')->paginate($filters['per_page'] ?? 25), $counts];
+        return [$q->orderByDesc('tickets.id')->paginate($filters['per_page'] ?? 25)->appends($filters), $counts];
     }
 }

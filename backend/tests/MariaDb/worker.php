@@ -55,7 +55,11 @@ try {
         $request = Request::create($payload['uri'], $payload['method'], [], [], [], ['HTTP_ACCEPT' => 'application/json', 'CONTENT_TYPE' => 'application/json'], json_encode($payload['body'], JSON_THROW_ON_ERROR));
         $response = $app->make(Illuminate\Contracts\Http\Kernel::class)->handle($request);
         $body = json_decode($response->getContent(), true);
-        echo json_encode(['status' => $response->getStatusCode(), 'code' => $body['code'] ?? null, 'database' => $identity->db], JSON_THROW_ON_ERROR);
+        echo json_encode(['status' => $response->getStatusCode(), 'code' => $body['code'] ?? null, 'database' => $identity->db,
+            'closure' => array_intersect_key($body ?? [], array_flip(['status', 'closure_kind', 'current_version'])),
+            'extra_fields' => count(array_diff(array_keys($body ?? []), ['status', 'closure_kind', 'current_version', 'code', 'message'])),
+            'contains_private_reason' => str_contains($response->getContent(), 'Synthetic private handover note'),
+        ], JSON_THROW_ON_ERROR);
         exit(0);
     }
     if ($task === 'submit') {

@@ -21,7 +21,7 @@ final class UnpaidTickets
     public function customers(int $perPage): mixed
     {
         $page = User::whereHas('tickets', self::apply(...))->withCount(['tickets as unpaid_count' => self::apply(...)])
-            ->with(['tickets' => fn ($q) => self::apply($q)->with('submission.service')->orderBy('tickets.id')])->orderBy('id')->paginate($perPage, ['id', 'name', 'phone']);
+            ->with(['tickets' => fn ($q) => self::apply($q)->with('submission.service')->orderBy('tickets.id')])->orderBy('id')->paginate($perPage, ['id', 'name', 'phone'])->appends(['per_page' => $perPage]);
 
         return $page->through(fn ($u) => ['id' => $u->id, 'name' => $u->name, 'phone' => $u->phone, 'count' => $u->unpaid_count, 'tickets' => $u->tickets->map(fn ($t) => ['id' => $t->id, 'tracking_code' => $t->tracking_code, 'service_title' => $t->submission->service->title, 'status' => $t->status])]);
     }

@@ -22,13 +22,36 @@ final class CorrectionController
 {
     private const DEADLINE = ['date', 'after:now', 'regex:/(Z|[+-]\d\d:\d\d)$/i'];
 
-    public function index(Ticket $ticket): mixed
-    {
-        $requests = $ticket->corrections()->with(['items:id,request_id,field_id,reason,state', 'rounds:id,request_id,grant_id,created_at',
-            'rounds.values:id,round_id,item_id,value,decision,review_note,reviewed_at', 'rounds.values.files:id,correction_value_id,original_name,mime_type,size_bytes',
-            'grants:id,request_id,revoked_at,created_at'])->orderByDesc('id')->paginate(20, ['id', 'instructions', 'due_at', 'ended_at', 'created_at']);
+    private const ROUND_RELATIONS = [
+        'values:id,round_id,item_id,value,decision,review_note,reviewed_at',
+        'values.files:id,correction_value_id,original_name,mime_type,size_bytes',
+    ];
 
-        return CorrectionResource::collection($requests);
+    public function index(Request $request, Ticket $ticket): mixed
+    {
+        $filter = $request->validate(['history' => 'sometimes|in:full,summary']);
+        $query = $ticket->corrections()->select('id', 'instructions', 'due_at', 'ended_at', 'created_at')->with([
+            'items:id,request_id,field_id,reason,state',
+            'grants' => fn ($q) => $q->select('id', 'request_id', 'created_at', 'revoked_at')->withExists('round as used'),
+        ]);
+        if (($filter['history'] ?? 'full') === 'summary') {
+            $query->withCount('rounds');
+        } else {
+            $query->with(['rounds' => fn ($q) => $q->select('id', 'request_id', 'grant_id', 'created_at')->with(self::ROUND_RELATIONS)]);
+        }
+
+        return CorrectionResource::collection($query->orderByDesc('id')->paginate(20)->appends($filter));
+    }
+
+    public function rounds(Request $request, Ticket $ticket, int $correction): mixed
+    {
+        $input = $request->validate(['per_page' => 'sometimes|integer|min:1|max:20']);
+        $parent = $ticket->corrections()->findOrFail($correction);
+        $items = $parent->items()->pluck('id')->flip();
+
+        return $parent->rounds()->select('id', 'request_id', 'grant_id', 'created_at')->with(self::ROUND_RELATIONS)
+            ->orderByDesc('id')->paginate($input['per_page'] ?? 10)->appends($input)
+            ->through(fn ($round) => CorrectionResource::roundData($round, $items));
     }
 
     public function open(Request $r, Ticket $ticket, TicketMutation $mutation, OpenCorrectionAction $action): mixed

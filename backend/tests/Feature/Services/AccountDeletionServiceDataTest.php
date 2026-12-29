@@ -11,6 +11,7 @@ use App\Models\ServiceSubmissionFile;
 use App\Models\User;
 use App\Services\UserAccountDeleter;
 use Illuminate\Contracts\Filesystem\Filesystem;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Mockery;
@@ -113,6 +114,13 @@ class AccountDeletionServiceDataTest extends ApiTestCase
         $this->assertDatabaseMissing('service_submissions', ['id' => $submission->id]);
         $this->assertDatabaseMissing('service_submission_files', ['id' => $file->id]);
         $this->assertDatabaseHas('services', ['id' => $service->id]);
+
+        $pending = DB::table('jobs')->where('queue', 'ticket-file-cleanup')->sole();
+        $command = json_decode($pending->payload, true, flags: JSON_THROW_ON_ERROR)['data']['command'];
+        $this->assertStringNotContainsString(basename($file->path), $pending->payload);
+        Storage::set('local', $fakeDisk);
+        unserialize(decrypt($command))->handle();
+        $fakeDisk->assertMissing($file->path);
 
         Log::shouldHaveReceived('warning')
             ->once()

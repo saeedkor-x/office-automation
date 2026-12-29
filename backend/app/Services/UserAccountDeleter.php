@@ -5,13 +5,13 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Exceptions\Tickets\TicketConflict;
-use App\Jobs\DeletePrivateFiles;
 use App\Models\Ticket;
 use App\Models\TicketCorrectionRound;
 use App\Models\TicketCorrectionValue;
 use App\Models\TicketFile;
 use App\Models\User;
 use App\Queries\Tickets\UnpaidTickets;
+use App\Services\Tickets\AccountFileCleanup;
 use App\Services\Tickets\TicketEligibility;
 use App\Services\Tickets\WaitingRules;
 use Illuminate\Database\QueryException;
@@ -38,11 +38,9 @@ final class UserAccountDeleter
                 }
                 DB::table(config('session.table', 'sessions'))->where('user_id', $owner->id)->delete();
                 $owner->delete();
-                DB::afterCommit(function () use ($paths, $owner) {
-                    foreach ($paths as $disk => $files) {
-                        DeletePrivateFiles::attempt(array_values(array_unique($files)), $owner->id, $disk);
-                    }
-                });
+                foreach ($paths as $disk => $files) {
+                    app(AccountFileCleanup::class)->record(DB::connection(), $disk, array_values(array_unique($files)), $owner->id);
+                }
             });
         } catch (QueryException $e) {
             if (($e->errorInfo[1] ?? 0) === 1451 || str_contains($e->getMessage(), 'FOREIGN KEY constraint failed')) {
