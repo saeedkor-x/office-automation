@@ -2,27 +2,27 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\UsesUtcTimestamps;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class Announcement extends Model
 {
-    protected $fillable = [
-        'title',
-        'content',
-        'image_path',
-        'service_id',
-        'is_active',
-    ];
+    use HasFactory;
+    use UsesUtcTimestamps;
+
+    protected $fillable = ['title', 'content', 'service_id', 'sort_order'];
 
     protected function casts(): array
     {
         return [
-            'is_active' => 'boolean',
+            'service_id' => 'integer',
+            'sort_order' => 'integer',
         ];
     }
 
-    // هر خبر می‌تواند به یک سرویس خاص اشاره کند (اختیاری)
-    public function service()
+    public function service(): BelongsTo
     {
         return $this->belongsTo(Service::class);
     }

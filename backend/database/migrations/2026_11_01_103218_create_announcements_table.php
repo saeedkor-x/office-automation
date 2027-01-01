@@ -6,26 +6,22 @@ use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
 {
-    /**
-     * Run the migrations.
-     */
     public function up(): void
     {
-                Schema::create('announcements', function (Blueprint $table) {
+        Schema::create('announcements', function (Blueprint $table): void {
             $table->id();
-            $table->string('title'); // تیتر خبر (مثلاً: آغاز ثبت‌نام ایران‌خودرو)
-            $table->text('content'); // متن کامل اطلاعیه
-            $table->string('image_path')->nullable(); // تصویر بنر خبر
-            // اتصال اختیاری خبر به یک خدمت (اگر کاربر روی دکمه "ثبت درخواست این خبر" کلیک کرد):
-            $table->foreignId('service_id')->nullable()->constrained('services')->nullOnDelete();
-            $table->boolean('is_active')->default(true);
-            $table->timestamps();
+            $table->string('title', 100);
+            $table->text('content');
+            $table->foreignId('service_id')->nullable();
+            $table->unsignedTinyInteger('sort_order');
+            $table->dateTime('created_at');
+            $table->dateTime('updated_at');
+
+            $table->index('service_id');
+            $table->foreign('service_id')->references('id')->on('services')->nullOnDelete();
         });
     }
 
-    /**
-     * Reverse the migrations.
-     */
     public function down(): void
     {
         Schema::dropIfExists('announcements');
