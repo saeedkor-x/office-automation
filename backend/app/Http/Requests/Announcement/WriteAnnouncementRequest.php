@@ -17,16 +17,28 @@ final class WriteAnnouncementRequest extends FormRequest
         }
         $html = $this->input('content');
         if (is_string($html)) {
-            if (strlen($html) > config('announcements.max_html_bytes')) {
-                throw ValidationException::withMessages(['content' => 'حجم محتوای اطلاعیه بیش از حد مجاز است.']);
-            }
-            $this->merge(['content' => app(AnnouncementContentSanitizer::class)->clean($html)]);
+            $this->validateHtmlSize($html);
+            $clean = app(AnnouncementContentSanitizer::class)->clean($html);
+            $this->validateHtmlSize($clean);
+            $this->merge(['content' => $clean]);
+        }
+    }
+
+    private function validateHtmlSize(string $html): void
+    {
+        if (strlen($html) > config('announcements.max_html_bytes')) {
+            throw ValidationException::withMessages(['content' => 'حجم محتوای اطلاعیه بیش از حد مجاز است.']);
         }
     }
 
     public function rules(AnnouncementContentSanitizer $sanitizer): array
     {
         $bounds = config('announcements');
+        $serviceId = $this->input('service_id');
+        if ($serviceId === null && $this->isJson() && $this->has('service_id')) {
+            // ConvertEmptyStringsToNull also turns the invalid JSON string "" into null.
+            $serviceId = json_decode($this->getContent())->service_id ?? null;
+        }
 
         return [
             'title' => ['bail', 'required', 'string', 'min:'.$bounds['title_min_length'], 'max:'.$bounds['title_max_length'],
@@ -42,7 +54,7 @@ final class WriteAnnouncementRequest extends FormRequest
                     $fail('طول متن قابل نمایش اطلاعیه خارج از محدودهٔ مجاز است.');
                 }
             }],
-            'service_id' => ['sometimes', 'nullable', 'integer', 'min:1'],
+            'service_id' => ['sometimes', $serviceId === null ? 'nullable' : 'required', 'integer:strict', 'min:1'],
             'move_to_top' => $this->isMethod('PUT') ? ['sometimes', 'boolean'] : ['missing'],
             'sort_order' => 'missing',
             'created_at' => 'missing',
