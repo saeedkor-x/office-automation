@@ -51,8 +51,28 @@ final class AnnouncementSchemaTest extends TestCase
         $this->seed(DatabaseSeeder::class);
         $board = Announcement::orderBy('sort_order')->get();
         $this->assertSame([1, 2, 3], $board->pluck('sort_order')->all());
-        $this->assertTrue($board->contains(fn ($a) => $a->service_id === null));
-        $this->assertTrue($board->contains(fn ($a) => $a->service()->exists()));
+        $this->assertSame(['ساعت پاسخ‌گویی دفتر', 'مدارک ثبت‌نام خودرو', 'راهنمای احراز هویت سجام'], $board->pluck('title')->all());
+        $this->assertNull($board[0]->service_id);
+        $this->assertDatabaseCount('services', 2);
+        foreach ([
+            [$board[1], 'ثبت‌نام خودرو (ایران‌خودرو و سایپا)', ['online']],
+            [$board[2], 'ثبت‌نام و احراز هویت سجام', []],
+        ] as [$announcement, $title, $methods]) {
+            $service = $announcement->service()->sole();
+            $this->assertSame($title, $service->title);
+            $this->assertTrue($service->isPubliclyAvailable());
+            $version = $service->currentFormVersion()->firstOrFail();
+            $field = $version->fields()->where('key', 'applicant_name')->firstOrFail();
+            $this->assertSame('text', $field->type->value);
+            $this->assertTrue($field->is_required);
+            $this->assertSame($methods, app(DeliveryOptions::class)->methods($service->id));
+            if ($db->getDriverName() === 'sqlite') {
+                $this->getJson('/api/services/'.$service->id.'/form')->assertOk()
+                    ->assertJsonPath('form_version_id', $version->id)
+                    ->assertJsonPath('fields.0.key', $field->key)
+                    ->assertJsonPath('delivery_methods', $methods);
+            }
+        }
         $this->assertSame([
             'min_count' => 3, 'max_count' => 5, 'title_min_length' => 3, 'title_max_length' => 100,
             'content_min_length' => 10, 'content_max_length' => 500, 'max_html_bytes' => 16384,

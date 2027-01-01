@@ -13,7 +13,7 @@ class AnnouncementController extends Controller
     {
         $query = Announcement::with('service:id,title,price');
         if (Schema::hasColumn('announcements', 'is_active')) {
-            $query->where('is_active', true)->latest();
+            $query->withCasts(['is_active' => 'boolean'])->where('is_active', true)->latest();
         } else {
             $query->orderBy('sort_order')->orderBy('id');
         }
@@ -64,6 +64,7 @@ class AnnouncementController extends Controller
     // حذف اطلاعیه توسط ادمین
     public function destroy(Announcement $announcement)
     {
+        $this->requireCurrentSchema();
         $announcement->delete();
 
         return response()->json([
@@ -73,6 +74,6 @@ class AnnouncementController extends Controller
 
     private function requireCurrentSchema(): void
     {
-        abort_if(Schema::hasColumn('announcements', 'is_active'), 503, 'ویرایش و انتشار اطلاعیه به شِمای جدید نیاز دارد.');
+        abort_if(Schema::hasColumn('announcements', 'is_active'), 503, 'ایجاد، ویرایش و حذف اطلاعیه به شِمای جدید نیاز دارد.');
     }
 }

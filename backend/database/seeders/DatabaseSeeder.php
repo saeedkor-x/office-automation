@@ -3,13 +3,15 @@
 namespace Database\Seeders;
 
 use App\Models\Announcement;
-use App\Models\Service;
+use App\Models\Category;
 use App\Models\User;
+use App\Services\ServiceCatalogManager;
+use App\Services\Tickets\DeliveryOptions;
 use Illuminate\Database\Seeder;
 
 class DatabaseSeeder extends Seeder
 {
-    public function run(): void
+    public function run(ServiceCatalogManager $catalog, DeliveryOptions $delivery): void
     {
         // ادمین باید فقط از طریق دستور php artisan app:create-admin ساخته شود.
         // ساخت یک مشتری تستی
@@ -20,21 +22,33 @@ class DatabaseSeeder extends Seeder
         ]);
 
         // ۳. ثبت دو خدمت پرکاربرد پیشخوان
-        $sejamService = Service::create([
+        $category = Category::create(['title' => 'خدمات پیشخوان', 'is_active' => true]);
+        $fields = [[
+            'key' => 'applicant_name',
+            'label' => 'نام و نام خانوادگی متقاضی',
+            'type' => 'text',
+            'is_required' => true,
+        ]];
+
+        $sejamService = $catalog->create([
+            'category_ids' => [$category->id],
             'title' => 'ثبت‌نام و احراز هویت سجام',
             'description' => 'ثبت‌نام کامل در سامانه سجام و دریافت کد بورسی بدون نیاز به مراجعه حضوری.',
             'required_docs' => ['تصویر روی کارت ملی', 'صفحه اول شناسنامه', 'شماره شبای بانکی'], // خودکار به JSON تبدیل می‌شود
             'price' => 150000,
             'is_active' => true,
-        ]);
+        ], $fields, null);
 
-        $carService = Service::create([
+        $carService = $catalog->create([
+            'category_ids' => [$category->id],
             'title' => 'ثبت‌نام خودرو (ایران‌خودرو و سایپا)',
             'description' => 'وکالتی کردن حساب و ثبت درخواست در طرح‌های فروش فوق‌العاده و پیش‌فروش خودرو.',
             'required_docs' => ['تصویر کارت ملی', 'تصویر گواهینامه رانندگی'],
             'price' => 200000,
             'is_active' => true,
-        ]);
+        ], $fields, null);
+        $delivery->replace($carService, ['online']);
+        $delivery->replace($sejamService, []);
 
         Announcement::create([
             'title' => 'ساعت پاسخ‌گویی دفتر',
