@@ -20,6 +20,11 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->statefulApi();
+        // The HTML byte limit applies to the original field, including outer whitespace.
+        $middleware->trimStrings(except: [
+            fn (Request $request): bool => in_array($request->method(), ['POST', 'PUT'], true)
+                && $request->is('api/admin/announcements', 'api/admin/announcements/*'),
+        ]);
         $middleware->prependToPriorityList(
             AuthenticatesRequests::class,
             TicketErrorResponse::class,

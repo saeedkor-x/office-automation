@@ -45,7 +45,7 @@ if (is_string($marker) && $marker !== '') {
 try {
     $task = (string) ($payload['task'] ?? '');
 
-    if ($task === 'ticket_http') {
+    if (in_array($task, ['ticket_http', 'announcement_http'], true)) {
         $identity = DB::selectOne('select database() as db, @@datadir as dir, @@bind_address as addr');
         if ($identity->db !== getenv('SERVICES_MARIADB_TEST_DATABASE') || $identity->addr !== '127.0.0.1' || ! getenv('TICKETS_TEST_DATADIR') || ! realpath(getenv('TICKETS_TEST_DATADIR')) || realpath($identity->dir) !== realpath(getenv('TICKETS_TEST_DATADIR'))) {
             throw new LogicException('Expected disposable Tickets server.');
@@ -55,6 +55,11 @@ try {
         $request = Request::create($payload['uri'], $payload['method'], [], [], [], ['HTTP_ACCEPT' => 'application/json', 'CONTENT_TYPE' => 'application/json'], json_encode($payload['body'], JSON_THROW_ON_ERROR));
         $response = $app->make(Illuminate\Contracts\Http\Kernel::class)->handle($request);
         $body = json_decode($response->getContent(), true);
+        if ($task === 'announcement_http') {
+            echo json_encode(['status' => $response->getStatusCode(), 'code' => $body['code'] ?? null,
+                'id' => $body['data']['id'] ?? null, 'database' => $identity->db], JSON_THROW_ON_ERROR);
+            exit(0);
+        }
         echo json_encode(['status' => $response->getStatusCode(), 'code' => $body['code'] ?? null, 'database' => $identity->db,
             'closure' => array_intersect_key($body ?? [], array_flip(['status', 'closure_kind', 'current_version'])),
             'extra_fields' => count(array_diff(array_keys($body ?? []), ['status', 'closure_kind', 'current_version', 'code', 'message'])),

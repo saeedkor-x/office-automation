@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Http\Controllers\Api\Admin\AnnouncementController as AdminAnnouncementController;
 use App\Http\Controllers\Api\Admin\CategoryController as AdminCategoryController;
 use App\Http\Controllers\Api\Admin\ServiceController as AdminServiceController;
 use App\Http\Controllers\Api\Admin\ServiceFieldController as AdminServiceFieldController;
@@ -16,6 +17,7 @@ use App\Http\Controllers\Api\ServiceController;
 use App\Http\Controllers\Api\ServiceFormController;
 use App\Http\Controllers\Api\ServiceSubmissionController;
 use App\Http\Controllers\Api\ServiceSubmissionFileController;
+use App\Http\Middleware\RequireAnnouncementSchema;
 use Illuminate\Support\Facades\Route;
 
 // Public catalog
@@ -50,16 +52,17 @@ Route::middleware(['auth:sanctum', 'active'])->group(function (): void {
     Route::get('/me/service-submissions/{submission}/files/{file}', [ServiceSubmissionFileController::class, 'download'])
         ->name('service-submissions.files.download');
 
-    // Existing admin-only content routes.
-    Route::middleware('admin')->group(function (): void {
-        Route::post('/announcements', [AnnouncementController::class, 'store']);
-        Route::put('/announcements/{announcement}', [AnnouncementController::class, 'update']);
-        Route::delete('/announcements/{announcement}', [AnnouncementController::class, 'destroy']);
-
-    });
-
     // Admin catalog, form builder, submissions, and user management.
     Route::prefix('admin')->middleware('admin')->group(function (): void {
+        Route::prefix('announcements')->middleware(RequireAnnouncementSchema::class)->group(function (): void {
+            Route::get('/', [AdminAnnouncementController::class, 'index']);
+            Route::post('/', [AdminAnnouncementController::class, 'store']);
+            Route::put('/reorder', [AdminAnnouncementController::class, 'reorder']);
+            Route::get('/{id}', [AdminAnnouncementController::class, 'show'])->whereNumber('id');
+            Route::put('/{id}', [AdminAnnouncementController::class, 'update'])->whereNumber('id');
+            Route::delete('/{id}', [AdminAnnouncementController::class, 'destroy'])->whereNumber('id');
+        });
+
         // Categories
         Route::get('/categories', [AdminCategoryController::class, 'index']);
         Route::post('/categories', [AdminCategoryController::class, 'store']);

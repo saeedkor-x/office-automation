@@ -5,33 +5,13 @@ namespace Tests\Feature\Announcements;
 use App\Models\Announcement;
 use App\Models\User;
 use Illuminate\Database\Schema\Blueprint;
-use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
 final class AnnouncementCompatibilityTest extends TestCase
 {
-    use RefreshDatabase;
-
-    protected function beforeRefreshingDatabase(): void
-    {
-        $this->assertTrue(app()->environment('testing') && ! app()->configurationIsCached(),
-            'Announcement tests require the uncached testing environment.');
-
-        $config = config('database.connections.sqlite');
-        $this->assertTrue(config('database.default') === 'sqlite'
-            && ($config['driver'] ?? null) === 'sqlite'
-            && ($config['database'] ?? null) === ':memory:'
-            && in_array($config['url'] ?? null, [null, ''], true)
-            && ! isset($config['read']) && ! isset($config['write']),
-            'Announcement tests require plain SQLite :memory: before refreshing the database.');
-
-        $connection = DB::connection();
-        $this->assertTrue($connection->getDriverName() === 'sqlite' && $connection->getDatabaseName() === ':memory:'
-            && $connection->selectOne("select file from pragma_database_list where name = 'main'", [], false)?->file === '',
-            'Resolved announcement test connection is not SQLite :memory:.');
-    }
+    use ChecksAnnouncementDatabase;
 
     public function test_existing_routes_accept_new_schema_and_preserve_public_order(): void
     {
@@ -48,14 +28,14 @@ final class AnnouncementCompatibilityTest extends TestCase
 
         $this->actingAs(User::factory()->admin()->create());
         $input = ['title' => 'خبر جدید', 'content' => 'محتوای اطلاعیه برای خوانندگان دفتر'];
-        $this->postJson('/api/announcements', $input + ['is_active' => false])->assertUnprocessable()->assertJsonValidationErrors('is_active');
-        $this->postJson('/api/announcements', ['title' => str_repeat('آ', 101)] + $input)->assertUnprocessable()->assertJsonValidationErrors('title');
+        $this->postJson('/api/admin/announcements', $input + ['is_active' => false])->assertUnprocessable()->assertJsonValidationErrors('is_active');
+        $this->postJson('/api/admin/announcements', ['title' => str_repeat('آ', 101)] + $input)->assertUnprocessable()->assertJsonValidationErrors('title');
         $this->assertDatabaseCount('announcements', 3);
-        $id = $this->postJson('/api/announcements', $input)->assertCreated()->assertJsonPath('announcement.sort_order', 3)->json('announcement.id');
-        $url = '/api/announcements/'.$id;
+        $id = $this->postJson('/api/admin/announcements', $input)->assertCreated()->assertJsonPath('data.sort_order', 1)->json('data.id');
+        $url = '/api/admin/announcements/'.$id;
         $this->putJson($url, ['is_active' => false])->assertUnprocessable()->assertJsonValidationErrors('is_active');
-        $this->putJson($url, ['title' => 'تیتر ویرایش‌شده'])->assertOk()->assertJsonPath('announcement.sort_order', 3);
-        $this->deleteJson($url)->assertOk();
+        $this->putJson($url, ['title' => 'تیتر ویرایش‌شده'] + $input)->assertOk()->assertJsonPath('data.sort_order', 1);
+        $this->deleteJson($url)->assertNoContent();
         $this->assertDatabaseMissing('announcements', ['id' => $id]);
     }
 
@@ -79,10 +59,13 @@ final class AnnouncementCompatibilityTest extends TestCase
         $this->getJson('/api/announcements')->assertOk()->assertJsonCount(1)
             ->assertJsonPath('0.id', $visible)->assertJsonPath('0.is_active', true);
         $this->actingAs(User::factory()->admin()->create());
-        $this->postJson('/api/announcements', $input)->assertServiceUnavailable();
-        $this->putJson('/api/announcements/'.$hidden, ['title' => 'تغییر آزمایشی'])->assertServiceUnavailable();
-        $this->deleteJson('/api/announcements/'.$visible)->assertServiceUnavailable();
-        $this->deleteJson('/api/announcements/'.$hidden)->assertServiceUnavailable();
+        $this->getJson('/api/admin/announcements')->assertServiceUnavailable();
+        $this->getJson('/api/admin/announcements/'.$hidden)->assertServiceUnavailable();
+        $this->putJson('/api/admin/announcements/reorder', ['announcement_ids' => [$hidden, $visible]])->assertServiceUnavailable();
+        $this->postJson('/api/admin/announcements', $input)->assertServiceUnavailable();
+        $this->putJson('/api/admin/announcements/'.$hidden, ['title' => 'تغییر آزمایشی'])->assertServiceUnavailable();
+        $this->deleteJson('/api/admin/announcements/'.$visible)->assertServiceUnavailable();
+        $this->deleteJson('/api/admin/announcements/'.$hidden)->assertServiceUnavailable();
         $this->assertSame($before, $snapshot());
         $this->assertDatabaseCount('announcements', 2);
         $this->assertDatabaseHas('announcements', ['id' => $hidden, 'is_active' => false]);
